@@ -22,7 +22,7 @@ SMTP_SERVER = "smtp.gmail.com"
 SMTP_PORT = 465
 EMAIL_FROM = "your.email@gmail.com"
 EMAIL_TO = "your.address@example.com"
-EMAIL_PASSWORD = os.getenv("EMAIL_PASSWORD", "CHANGE_ME")
+EMAIL_PASSWORD = os.getenv("EMAIL_PASSWORD")
 DASHBOARD_URL = "http://localhost:8080"
 
 
