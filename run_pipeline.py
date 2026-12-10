@@ -13,7 +13,7 @@ from execution.ingest_arbeitnow import run as ingest_arbeitnow
 from execution.scraper_custom import run as scraper_custom
 from execution.heuristic_filter import run_filters as filter_run
 from execution.llm_evaluator import run_evaluation as evaluator_run
-from execution.generate_report import run_reporting as report_run
+from execution.email_notifier import main as notifier_run
 from execution.db_client import get_stats, initialize_db
 from config_loader import get_config
 
@@ -93,11 +93,14 @@ def run_pipeline():
         evaluator_run()
         logger.info(f"<<< AI eval done in {time.time() - t0:.1f}s")
 
-        # ── Phase 4: Reporting ──
-        logger.info("\n─── STEP 4: REPORTING ───")
+        # ── Phase 4: Notifica email ──
+        # Google Sheets (generate_report.py) è fuori dalla pipeline: usa OAuth
+        # interattivo (run_local_server) e su server headless resta appeso.
+        # Lo script resta disponibile a mano.
+        logger.info("\n─── STEP 4: EMAIL NOTIFICATION ───")
         t0 = time.time()
-        report_run()
-        logger.info(f"<<< Reporting done in {time.time() - t0:.1f}s")
+        notifier_run()
+        logger.info(f"<<< Notification done in {time.time() - t0:.1f}s")
 
         # ── Summary ──
         stats = get_stats()
