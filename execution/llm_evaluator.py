@@ -4,6 +4,7 @@ import logging
 import time
 import re
 from typing import List, Dict, Any, Optional, Tuple, Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dotenv import load_dotenv
 from db_client import _get_connection, update_job
 from config_loader import get_config
@@ -18,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 # Default token budgets per provider per minute (free tiers)
 PROVIDER_LIMITS = {
-    "groq": {"tpm": 6000, "model": "llama-3.1-8b-instant"},
+    "groq": {"tpm": 6000, "model": "openai/gpt-oss-20b"},
     "gemini": {"tpm": 1_000_000},  # effectively unlimited
     "deepseek": {"tpm": 500_000},
     "openai": {"tpm": 200_000},
@@ -246,15 +247,46 @@ def evaluate_with_openai(client: Any, job: Dict[str, Any], model: str = "gpt-4o-
     
     result = call_with_retry(_call, job['title'])
     if result and result.choices:
+        content = result.choices[0].message.content
+        if not content:
+            logger.warning(
+                f"   ⚠️ Empty content per '{job['title']}' "
+                f"(finish={result.choices[0].finish_reason}, "
+                f"model={result.model}, usage={result.usage})"
+            )
+            return None
         try:
-            return json.loads(result.choices[0].message.content)
+            # Strip markdown code blocks if LLM wraps JSON in ```
+            text = content
+            if '```' in text:
+                parts = text.split('```')
+                if len(parts) >= 3:
+                    text = parts[1].strip()
+                    if text.startswith('json'):
+                        text = text[4:].strip()
+            
+            # Groq sometimes appends commentary after the JSON closing brace
+            parsed = None
+            for end in range(len(text), 0, -1):
+                candidate = text[:end].strip()
+                if not candidate:
+                    continue
+                try:
+                    parsed = json.loads(candidate)
+                    break
+                except json.JSONDecodeError as e:
+                    if 'Extra data' not in str(e) and 'Expecting value' not in str(e):
+                        break
+            if parsed is None:
+                parsed = json.loads(text)
+            return parsed
         except (json.JSONDecodeError, AttributeError) as e:
-            logger.error(f"   ❌ JSON parse error per '{job['title']}': {e}")
+            logger.error(f"   ❌ JSON parse error per '{job['title']}': {e} | content[:100]={content[:100]!r}")
             return None
     return None
 
 
-def evaluate_with_groq(client: Any, job: Dict[str, Any], model: str = "llama-3.1-8b-instant") -> Optional[Dict[str, Any]]:
+def evaluate_with_groq(client: Any, job: Dict[str, Any], model: str = "openai/gpt-oss-20b") -> Optional[Dict[str, Any]]:
     """Evaluate using Groq with rate limit handling and pacing between jobs."""
     prompt = build_evaluation_prompt(job)
     
@@ -277,14 +309,44 @@ def evaluate_with_groq(client: Any, job: Dict[str, Any], model: str = "llama-3.1
     
     result = call_with_retry(_call, job['title'])
     if result and result.choices:
+        content = result.choices[0].message.content
+        if not content:
+            # Groq occasionally returns empty content (intermittent)
+            logger.warning(
+                f"   ⚠️ Empty content per '{job['title']}' "
+                f"(finish={result.choices[0].finish_reason}, "
+                f"model={result.model}, usage={result.usage})"
+            )
+            return None
         try:
-            parsed = json.loads(result.choices[0].message.content)
-            # Pacing prima di tornare — il prossimo job aspetterà
-            logger.info(f"   ⏱ Pacing {min_pause:.0f}s prima del prossimo job Groq...")
-            time.sleep(min_pause)
+            # Strip markdown code blocks if LLM wraps JSON in ```
+            text = content
+            if '```' in text:
+                parts = text.split('```')
+                if len(parts) >= 3:
+                    text = parts[1].strip()
+                    if text.startswith('json'):
+                        text = text[4:].strip()
+            
+            # Groq sometimes appends commentary after the JSON closing brace
+            # Try progressively shorter substrings until parse succeeds
+            parsed = None
+            for end in range(len(text), 0, -1):
+                candidate = text[:end].strip()
+                if not candidate:
+                    continue
+                try:
+                    parsed = json.loads(candidate)
+                    break  # Found valid JSON
+                except json.JSONDecodeError as e:
+                    if 'Extra data' not in str(e) and 'Expecting value' not in str(e):
+                        break  # Structural error, give up
+            if parsed is None:
+                parsed = json.loads(text)  # Last resort
+            # Pacing removed — concurrency is managed by ThreadPoolExecutor
             return parsed
         except (json.JSONDecodeError, AttributeError) as e:
-            logger.error(f"   ❌ JSON parse error per '{job['title']}': {e}")
+            logger.error(f"   ❌ JSON parse error per '{job['title']}': {e} | content[:100]={content[:100]!r}")
             return None
     return None
 
@@ -378,10 +440,10 @@ def update_job_evaluation(system_id: str, evaluation: Dict[str, Any]) -> None:
 
 
 def run_evaluation() -> None:
-    """Main execution block for LLM evaluation."""
+    """Main execution block for LLM evaluation — parallelized with ThreadPoolExecutor."""
     config = get_config()
     provider = config.get("ai", {}).get("provider", "gemini")
-    logger.info(f"Starting LLM evaluation phase (provider: {provider})...")
+    logger.info(f"Starting LLM evaluation phase (provider: {provider}, parallel: 4 workers)...")
 
     # Get evaluator
     evaluate_fn, client = get_evaluator(provider)
@@ -400,18 +462,33 @@ def run_evaluation() -> None:
     processed = 0
     passed = 0
 
-    for job in jobs:
-        logger.info(f"Evaluating: {job['title']} at {job['company']}")
-        evaluation = evaluate_fn(client, job)
+    # ── Parallel execution with 4 workers ──
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        # Submit all jobs with a small stagger to avoid burst
+        futures = {}
+        for i, job in enumerate(jobs):
+            futures[executor.submit(evaluate_fn, client, job)] = job
+            if i > 0 and i % 4 == 0:
+                time.sleep(0.5)  # 0.5s stagger every 4 submissions
 
-        if evaluation:
-            update_job_evaluation(job['system_id'], evaluation)
-            processed += 1
-            if evaluation.get('score', 0) >= 60:
-                passed += 1
-            logger.info(f"  → Score: {evaluation.get('score')}/100 - {'PASS' if evaluation.get('score', 0) >= 60 else 'REJECT'}")
-        else:
-            logger.warning(f"  → Evaluation failed for {job['system_id']}")
+        # Collect results as they complete
+        for future in as_completed(futures):
+            job = futures[future]
+            try:
+                evaluation = future.result()
+                if evaluation:
+                    update_job_evaluation(job['system_id'], evaluation)
+                    processed += 1
+                    if evaluation.get('score', 0) >= 60:
+                        passed += 1
+                    logger.info(
+                        f"  ✅ {job['title'][:40]} → Score: {evaluation.get('score')}/100 "
+                        f"- {'PASS' if evaluation.get('score', 0) >= 60 else 'REJECT'}"
+                    )
+                else:
+                    logger.warning(f"  ⚠️ Evaluation failed for {job['system_id']}")
+            except Exception as e:
+                logger.error(f"  ❌ {job['title'][:40]}: {e}")
 
     logger.info(f"Evaluation complete. Processed: {processed}. Passed AI filter: {passed}.")
 
