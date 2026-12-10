@@ -49,12 +49,3 @@ def _default_config() -> Dict[str, Any]:
             "ai_pass_threshold": 40,
         },
     }
-
-
-# Install yaml if not present
-try:
-    import yaml
-except ImportError:
-    import subprocess
-    subprocess.check_call(["pip", "install", "pyyaml", "-q"])
-    import yaml

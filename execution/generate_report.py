@@ -27,7 +27,7 @@ def get_google_sheets_service():
     """Authenticates and returns the Google Sheets API service object."""
     creds = None
     token_path = os.path.join(os.path.dirname(__file__), "..", "token.json")
-    creds_path = os.path.join(os.path.dirname(__file__), "..", "credentials.json")
+    creds_path = os.path.join(os.path.dirname(__file__), "..", "secrets", "credentials.json")
 
     if os.path.exists(token_path):
         creds = Credentials.from_authorized_user_file(token_path, SCOPES)

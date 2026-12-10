@@ -58,7 +58,7 @@ Errors are learning opportunities. When something breaks:
 - `execution/` - Python scripts (the deterministic tools)
 - `directives/` - SOPs in Markdown (the instruction set)
 - `.env` - Environment variables and API keys
-- `credentials.json`, `token.json` - Google OAuth credentials (required files, in `.gitignore`)
+- `secrets/` - Credenziali non committabili (`secrets/credentials.json`, `secrets/linkedin_cookies.json`), `token.json`. Tutto in `.gitignore`.
 
 **Key principle:** Local files are only for processing. Deliverables live in cloud services (Google Sheets, Slides, etc.) where the user can access them. Everything in `.tmp/` can be deleted and regenerated.
 
