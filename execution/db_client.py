@@ -1,7 +1,9 @@
-import sqlite3
-import os
+import hashlib
 import json
 import logging
+import os
+import re
+import sqlite3
 from datetime import datetime
 from typing import TypedDict, Optional, List
 
@@ -28,6 +30,26 @@ class JobData(TypedDict, total=False):
 
 
 DB_PATH = os.path.join(os.path.dirname(__file__), "..", ".tmp", "jobs.db")
+
+# Colonne che identificano una riga e non possono essere cambiate da update_job()
+IMMUTABLE_COLUMNS = {"system_id", "ingested_at", "dedup_key"}
+
+
+def compute_dedup_key(title: Optional[str], company: Optional[str]) -> str:
+    """
+    Chiave di deduplicazione stabile su (titolo, azienda).
+
+    Non si può usare lo slug della fonte come identità: su Arbeitnow cambia a ogni
+    refresh dell'annuncio, e lo stesso annuncio è entrato fino a 44 volte
+    (1.536 righe ridondanti su 8.163 nel DB archivio).
+    """
+    def normalize(value: Optional[str]) -> str:
+        text = (value or "").lower().strip()
+        text = re.sub(r"[^\w\s]", " ", text)   # punteggiatura → spazio
+        text = re.sub(r"\s+", " ", text).strip()
+        return text
+
+    return hashlib.md5(f"{normalize(title)}|{normalize(company)}".encode()).hexdigest()
 
 
 def _get_connection() -> sqlite3.Connection:
@@ -79,12 +101,18 @@ def initialize_db() -> None:
         "is_part_time": "INTEGER DEFAULT 0",
         "candidate_url": "TEXT",
         "source_raw": "TEXT",    # raw JSON from the source (for debugging)
+        "dedup_key": "TEXT",     # hash stabile title+company (refactor v2)
+        "notified_at": "TEXT",   # ultima notifica riuscita (refactor v2, Fase 5)
     }
 
     for col_name, col_type in new_columns.items():
         if col_name not in existing_cols:
             logger.info(f"Migrating DB: adding column {col_name}")
             cursor.execute(f"ALTER TABLE jobs ADD COLUMN {col_name} {col_type}")
+
+    # UNIQUE su dedup_key: blocca i duplicati intra-fonte e cross-fonte.
+    # In SQLite più NULL sono ammessi, quindi le righe storiche non danno conflitto.
+    cursor.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_dedup ON jobs(dedup_key)")
 
     conn.commit()
     conn.close()
@@ -102,20 +130,21 @@ def is_job_processed(system_id: str) -> bool:
 
 
 def save_job(job_data: JobData) -> None:
-    """Saves a job to the database with all available fields."""
+    """Saves a job, ignorando i duplicati (stesso titolo + stessa azienda)."""
     conn = _get_connection()
     cursor = conn.cursor()
 
     ingested_at = datetime.now().isoformat()
+    dedup_key = compute_dedup_key(job_data.get('title'), job_data.get('company'))
 
     try:
         cursor.execute('''
-            INSERT INTO jobs
+            INSERT OR IGNORE INTO jobs
             (system_id, source, source_id, title, company, url, description,
              publication_date, ingested_at, salary_min, salary_max, currency,
              location, remote_type, job_type, is_remote, is_part_time,
-             candidate_url, source_raw)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             candidate_url, source_raw, dedup_key)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ''', (
             job_data['system_id'],
             job_data['source'],
@@ -136,7 +165,19 @@ def save_job(job_data: JobData) -> None:
             1 if job_data.get('is_part_time') else 0,
             job_data.get('candidate_url'),
             job_data.get('source_raw'),
+            dedup_key,
         ))
+
+        if cursor.rowcount == 0:
+            # Annuncio già noto: completa solo gli URL mancanti, senza sovrascrivere
+            # stato, punteggi o valutazione già presenti.
+            cursor.execute('''
+                UPDATE jobs SET
+                    url = COALESCE(NULLIF(url, ''), ?),
+                    candidate_url = COALESCE(NULLIF(candidate_url, ''), ?)
+                WHERE dedup_key = ?
+            ''', (job_data.get('url'), job_data.get('candidate_url'), dedup_key))
+            logger.debug(f"Duplicato ignorato: {job_data.get('title')} @ {job_data.get('company')}")
         conn.commit()
     except sqlite3.IntegrityError:
         logger.debug(f"Job already exists, ignoring: {job_data.get('system_id')}")
@@ -145,39 +186,30 @@ def save_job(job_data: JobData) -> None:
         conn.close()
 
 
-def get_jobs_by_status(status: str) -> List[sqlite3.Row]:
-    """Returns jobs with a specific status."""
-    conn = _get_connection()
-    cursor = conn.cursor()
-    cursor.execute('SELECT * FROM jobs WHERE status = ?', (status,))
-    rows = cursor.fetchall()
-    conn.close()
-    return rows
-
-
-def get_jobs_by_conditions(where_clause: str, params: tuple = ()) -> List[sqlite3.Row]:
-    """Flexible query: pass a WHERE clause and params."""
-    conn = _get_connection()
-    cursor = conn.cursor()
-    cursor.execute(f'SELECT * FROM jobs WHERE {where_clause}', params)
-    rows = cursor.fetchall()
-    conn.close()
-    return rows
-
-
 def update_job(system_id: str, **kwargs) -> None:
-    """Generic update: pass column=value pairs."""
+    """
+    Generic update: pass column=value pairs.
+
+    I nomi di colonna finiscono nella query per necessità (SQL non parametrizza gli
+    identificatori), quindi vanno validati contro lo schema reale: un kwarg sbagliato
+    solleva ValueError invece di produrre SQL arbitrario.
+    """
     if not kwargs:
         return
     conn = _get_connection()
-    cursor = conn.cursor()
-    set_clause = ", ".join(f"{k} = ?" for k in kwargs)
-    values = list(kwargs.values()) + [system_id]
     try:
-        cursor.execute(f'UPDATE jobs SET {set_clause} WHERE system_id = ?', values)
-        conn.commit()
-    except Exception as e:
-        logger.error(f"Error updating {system_id}: {e}")
+        updatable = {row[1] for row in conn.execute("PRAGMA table_info(jobs)")} - IMMUTABLE_COLUMNS
+        invalid = sorted(set(kwargs) - updatable)
+        if invalid:
+            raise ValueError(f"Colonne non aggiornabili: {', '.join(invalid)}")
+
+        set_clause = ", ".join(f"{k} = ?" for k in kwargs)
+        values = list(kwargs.values()) + [system_id]
+        try:
+            conn.execute(f'UPDATE jobs SET {set_clause} WHERE system_id = ?', values)
+            conn.commit()
+        except sqlite3.Error as e:
+            logger.error(f"Error updating {system_id}: {e}")
     finally:
         conn.close()
 
