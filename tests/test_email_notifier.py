@@ -67,6 +67,11 @@ def smtp(monkeypatch):
     FakeSMTP.sent = []
     monkeypatch.setattr(smtplib, "SMTP_SSL", FakeSMTP)
     monkeypatch.setattr(email_notifier, "EMAIL_PASSWORD", "fake-app-password", raising=False)
+    # Mittente/destinatario non hanno più default nel codice (il repo non contiene recapiti):
+    # il test li fissa, com'è giusto che sia per una configurazione d'ambiente.
+    monkeypatch.setattr(email_notifier, "EMAIL_FROM", "mittente@example.com", raising=False)
+    monkeypatch.setattr(email_notifier, "EMAIL_TO", "destinatario@example.com", raising=False)
+    monkeypatch.setattr(email_notifier, "DASHBOARD_URL", "", raising=False)
     return FakeSMTP
 
 
@@ -173,3 +178,53 @@ def test_notify_new_jobs_rimosso():
     """Si dichiara 'Telegram notification' ma fa solo print: assorbito in Fase 5."""
     with pytest.raises(ImportError):
         import notify_new_jobs  # noqa: F401
+
+
+# ── 4. Nessun recapito dentro il repo: mittente e destinatario vengono dall'ambiente ──
+
+def test_resolve_preferisce_la_config(monkeypatch):
+    monkeypatch.setenv("NOTIFY_EMAIL_TO", "da-ambiente@example.com")
+
+    assert email_notifier._resolve("da-config@example.com", "NOTIFY_EMAIL_TO") == "da-config@example.com"
+
+
+def test_resolve_usa_l_ambiente_se_la_config_e_vuota(monkeypatch):
+    """È il caso normale: nel YAML i campi sono vuoti perché il file è versionato."""
+    monkeypatch.setenv("NOTIFY_EMAIL_TO", "da-ambiente@example.com")
+
+    assert email_notifier._resolve("", "NOTIFY_EMAIL_TO") == "da-ambiente@example.com"
+
+
+def test_resolve_vuoto_se_non_c_e_niente(monkeypatch):
+    monkeypatch.delenv("NOTIFY_EMAIL_TO", raising=False)
+
+    assert email_notifier._resolve(None, "NOTIFY_EMAIL_TO") == ""
+
+
+def test_destinatario_mancante_non_invia(db_path, smtp, monkeypatch):
+    """Configurazione incompleta = nessuna email e stato fermo, non un invio a vuoto."""
+    monkeypatch.setattr(email_notifier, "EMAIL_TO", "", raising=False)
+    _seed(db_path, hours_ago=72)
+
+    email_notifier.main()
+
+    assert smtp.sent == []
+    assert _status_of(db_path) == "ai_pass"
+
+
+def test_corpo_senza_dashboard_non_mette_link_rotti(db_path, monkeypatch):
+    """Senza URL configurato il pulsante non deve esistere: meglio nessun link che uno rotto."""
+    monkeypatch.setattr(email_notifier, "DASHBOARD_URL", "", raising=False)
+
+    corpo = email_notifier.build_email_body([])
+
+    assert "?status=ai_pass" not in corpo
+
+
+def test_corpo_con_dashboard_mette_il_pulsante(db_path, monkeypatch):
+    """Controprova: con l'URL configurato il pulsante c'è (altrimenti il test sopra passerebbe a vuoto)."""
+    monkeypatch.setattr(email_notifier, "DASHBOARD_URL", "http://esempio:8080", raising=False)
+
+    corpo = email_notifier.build_email_body([])
+
+    assert "http://esempio:8080?status=ai_pass" in corpo

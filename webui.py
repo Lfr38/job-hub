@@ -22,7 +22,7 @@ TEMPLATE = r"""<!DOCTYPE html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<title>Job Hub — the candidate</title>
+<title>Job Hub</title>
 <style>
 *{margin:0;padding:0;box-sizing:border-box}
 :root{
@@ -218,7 +218,7 @@ body{
   <div class="header">
     <div>
       <h1>🧑‍💻 Job <span>Hub</span></h1>
-      <div class="subtitle">Filtered for the candidate · Updated {{ now }}</div>
+      <div class="subtitle">Annunci filtrati · aggiornato {{ now }}</div>
     </div>
     <div class="header-actions">
       <span style="font-size:11px;color:var(--text-dim);margin-right:4px;align-self:center">AI: {{ ai_provider }}</span>
