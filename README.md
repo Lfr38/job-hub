@@ -135,6 +135,24 @@ Le ricerche stanno in `sources.linkedin.search_urls`: URL come li vedi nel brows
 aggiunto `f_JT=P` (solo part-time), altrimenti si consumano crediti su full-time che il
 tetto orario scarterebbe comunque.
 
+**Costo**: pay-per-event, $1,00 / 1.000 annunci. Con 8 URL × 25 = 200 annunci si spendono
+~$0,20 per run; i $5 regalati ogni mese coprono ~25 run.
+
+#### MCP server Apify (opzionale — per l'agente, non per la pipeline)
+
+Espone l'actor come tool dell'agente (input schema auto-scoperto). Usa **lo stesso token**:
+
+1. Crea un token su [console.apify.com/settings/integrations](https://console.apify.com/settings/integrations).
+2. Salvalo in `~/.hermes/.env` come `MCP_APIFY_API_KEY=...` — la pipeline legge anche questa
+   chiave, quindi un solo token basta per entrambi. (In alternativa `APIFY_TOKEN` in questo
+   `.env`: ha la precedenza.)
+3. `hermes mcp add apify --url "https://mcp.apify.com/?tools=actors%2Cdocs%2Cbebity%2Flinkedin-jobs-scraper" --auth header`
+4. `hermes mcp test apify`
+
+Senza token il server resta `disabled`: Apify risponde `401` e il device-OAuth
+(`hermes mcp login apify --flow device`) autentica solo l'MCP, non le chiamate REST della
+pipeline.
+
 ### 4. AI Provider
 
 **Raccomandato: Groq** (tutto gratis):
