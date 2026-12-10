@@ -101,6 +101,24 @@ def test_location_italia_passa():
     assert ok is True
 
 
+def test_location_only_senza_campo_strutturato_viene_scartata():
+    """RemoteOK non ha locationRestrictions: mette il vincolo nella location ("US Only")."""
+    gates = _gates()
+    ok, reason = gates.evaluate_job_gates(
+        _job(location="US Only", location_restrictions=[]), CONFIG
+    )
+    assert ok is False, "un annuncio 'US Only' non deve arrivare all'AI"
+    assert reason
+
+
+def test_location_remote_generica_passa():
+    gates = _gates()
+    ok, _ = gates.evaluate_job_gates(
+        _job(location="Remote", location_restrictions=[]), CONFIG
+    )
+    assert ok is True
+
+
 # ── Fuso orario (dati strutturati) ──
 
 def test_fuso_solo_americhe_viene_scartato():

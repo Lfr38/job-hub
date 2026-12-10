@@ -483,6 +483,20 @@ Script: `scripts/dry_run_calibration.py` (read-only sull'archivio).
 
 Nota di merito: 2 dei 47 scartati sono job remoti potenzialmente validi (`Data Engineer`, `Forward Deployed Engineer`) caduti per punteggio sotto soglia, non per una regola esplicita. Accettato: sono 2 su 82, e l'obiettivo è 5-15 job/settimana puliti.
 
+#### Risultato misurato dopo la Fase 4 (LLM, 2026-12-10)
+
+Campione reale su Groq, 20 job su 81 in `filtered_pass`:
+
+| Già valutati | Esito |
+|---|---|
+| Primo giro, prompt v1 (tetto orario come linea guida) | 1 job su 2 con 80 punti, pur dichiarando *"likely full-time standard hours"* → tetto non applicato |
+| Dopo il tetto meccanico (Step 1: classificare l'orario prima di valutare) | quello stesso job **80 → 40**; tetto C rispettato su tutti |
+| Campione di 15 job con il prompt v2 | **0 PASS**, media 25, massimo 45 · 9 classe C, 1 classe A, 5 senza classe dichiarata |
+
+**Lettura:** con la soglia 65 e il tetto C a 45, un full-time standard non può passare per definizione. Il campione però è dominato da full-time: il tasso reale su questi board è ~0-2/settimana, **sotto** il target 5-15. Non è un bug del filtro ma una conseguenza dei requisiti: i board usati sono pieni di full-time e le offerte part-time/async europee stanno altrove. La leva per alzare il rendimento è la **Fase 8 (nuove fonti: Jobicy con filtro `geo=europe`, EU Remote Jobs, Working Nomads)**, non abbassare il tetto.
+
+**Buco trovato misurando** (corretto): le fonti senza `locationRestrictions` (RemoteOK) mettono il vincolo nella `location` — "US Only", "UK Only", "Canada Only". Passavano i gate e li fermava solo l'LLM. Ora `_location_excluded()` tratta anche la `location` come restrizione: **29 righe** del DB attuale ricadono nella regola.
+
 ### 13.2 Run manuale
 
 - `python run_pipeline.py` a DB vuoto: tutte le fonti abilitate girano, il riepilogo per fonte

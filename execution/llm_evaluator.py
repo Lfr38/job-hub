@@ -27,6 +27,17 @@ PROVIDER_LIMITS = {
 }
 
 
+def get_max_workers(provider: str) -> int:
+    """
+    Quanti job valutare in parallelo.
+
+    Groq free tier = 6.000 token/minuto e il prompt v2 pesa ~1.650 token: con 4
+    worker le richieste si sovrappongono, partono 429 a cascata e il backoff arriva
+    a 5 minuti per job. Un solo worker resta sotto il limite.
+    """
+    return 1 if (provider or "").lower() == "groq" else 4
+
+
 def parse_retry_after(error_msg: str) -> Optional[float]:
     """Extract retry-after seconds from Groq 429 error messages."""
     # "Please try again in 160ms."
@@ -135,44 +146,41 @@ def build_evaluation_prompt(job: Dict[str, Any]) -> str:
 - Skills: Python, Django, Node.js, Linux, AD, pfSense
 - Languages: Italian (native), English (B2)
 - Seeking: Entry-level / junior — IT, Cybersecurity, AI/Python
-- Open to: part-time (ideal) or full-time
+- Open to: part-time (ideal) or full-time with compatible hours
 
 **Job to evaluate:**
 Title: {job['title']}
 Company: {job['company']}
 {salary_info}{location_info}{remote_info}{pt_info}
-Description (truncated):
-{job['description'][:1200]}
+Description:
+{job['description'][:3800]}
 
-**CRITICAL RULES — Location & Role Type:**
+**Already filtered in code — do not re-check these:**
+- listings restricted to residents outside the EU, expired listings and non-job pages never reach you;
+- the working window of Simone is **05:00–14:00 CET**.
 
-Rule A — Portierato/Vigilanza (local security/porter roles):
-If the title contains "portierato", "vigilanza", "guardia", "portiere", "custode", "sorveglianza":
-  → The location MUST be Brescia or nearby (provincia di Brescia, BS area).
-  → If NOT Brescia province, set score=0 with fit_reason="Ruolo locale non IT — fuori area Brescia".
+**Step 1 — classify the schedule BEFORE scoring (this decides the cap):**
+- **A** = part-time 15-30h/week, or 100% async → cap 100
+- **B** = full-time compatible with 05:00-14:00 CET (early EU shift, Middle East / APAC timezones, explicitly "flexible hours" / "async-first") → cap 90
+- **C** = full-time standard 09:00-18:00 CET, or any role requiring US-hours overlap in the afternoon/evening, or with no explicit schedule (assume the employer's local business hours) → **cap 45**
+- **D** = crowdsourcing / task-gig / commission-only (Peroptyx-style) → **cap 30**
 
-Rule B — IT / Cybersecurity / Technical roles (everything else):
-  → Remote across all Italy or abroad is IDEAL.
-  → On-site in Italy is acceptable but scores lower on remote criterion.
-  → On-site abroad is penalized unless exceptional.
+If the listing does not mention part-time, async or flexible hours, the role is **C**. State the class you
+chose in `fit_reason`. The cap is hard: a class C role never scores above 45, however good the rest is.
 
-**Scoring (0-100 total):**
+**Step 2 — score (0-100 total, then apply the cap from Step 1):**
 
-1. Career match (0-20): Cybersecurity/AI/Python dev → 15-20, IT Support → 8-14, other → 0-7
-2. Entry-level friendly (0-15): truly junior/trainee? Score accordingly.
+1. Career match (0-20): Cybersecurity / AI / Python dev → 15-20, IT Support / Operations → 8-14, other → 0-7
+2. Entry-level friendly (0-15): truly junior/trainee, or realistic for 3 years of help desk?
 3. Remote work (0-15): full remote → 12-15, hybrid Italy → 8-11, on-site Italy → 4-7, on-site abroad → 0-3
-4. Part-time factor — SETS THE CEILING:
-   Clearly part-time (+30 to +35) → can reach 90-100
-   Not specified (+15 to +20) → realistic max 70-75
-   Clearly full-time (+5 to +10) → realistic max 55-65
-5. Language bonus (0-10): Italian or English → bonus
-6. Red flags: subtract 0-10 if ambiguous/scammy/unrealistic
+4. Language bonus (0-10): Italian or English as working language → bonus
+5. Red flags: subtract 0-10 if ambiguous, scammy or unrealistic
 
-**REALISTIC MAXIMUMS:**
-- Part-time, strong criteria → 90-100
-- Part-time not specified, strong → 65-75
-- Full-time, strong → 55-65
-- Poor match → 0-40
+**Fallback rule — constraints hidden in free text:**
+If the listing states in prose a constraint that the structured fields cannot express — residency,
+work authorisation or visa outside the EU, a mandatory language other than Italian or English, or
+hours falling entirely outside 05:00-14:00 CET — then set `score = 0` and explain it in `fit_reason`.
+Do not invent constraints the listing does not state.
 
 Return ONLY a valid JSON object:
 {{
@@ -289,14 +297,12 @@ def evaluate_with_openai(client: Any, job: Dict[str, Any], model: str = "gpt-4o-
 def evaluate_with_groq(client: Any, job: Dict[str, Any], model: str = "openai/gpt-oss-20b") -> Optional[Dict[str, Any]]:
     """Evaluate using Groq with rate limit handling and pacing between jobs."""
     prompt = build_evaluation_prompt(job)
-    
-    # Stima token per pacing: ~4 chars = 1 token
+
+    # Concorrenza gestita da get_max_workers() (1 worker su Groq).
+    # Il vecchio "pacing" calcolava min_pause e non lo applicava mai: rimosso.
     estimated_tokens = len(prompt) // 4
-    provider_limit = PROVIDER_LIMITS.get("groq", {}).get("tpm", 6000)
-    min_pause = max(15.0, (estimated_tokens / provider_limit) * 60)
-    
-    logger.info(f"   Groq: ~{estimated_tokens} token stimati, pausa {min_pause:.0f}s tra job")
-    
+    logger.debug(f"   Groq: ~{estimated_tokens} token stimati")
+
     def _call():
         return client.chat.completions.create(
             model=model,
@@ -434,7 +440,9 @@ def update_job_evaluation(system_id: str, evaluation: Dict[str, Any]) -> None:
     """Updates the database with the LLM's evaluation."""
     score = evaluation.get('score', 0)
     eval_text = json.dumps(evaluation)
-    status = "ai_pass" if score >= 60 else "ai_reject"
+    # Soglia dal config: era un 60 hardcoded in due punti diversi del file
+    threshold = get_config().get("scoring", {}).get("llm_pass_threshold", 65)
+    status = "ai_pass" if score >= threshold else "ai_reject"
 
     update_job(system_id, llm_score=score, llm_evaluation=eval_text, status=status)
 
@@ -443,7 +451,12 @@ def run_evaluation() -> None:
     """Main execution block for LLM evaluation — parallelized with ThreadPoolExecutor."""
     config = get_config()
     provider = config.get("ai", {}).get("provider", "gemini")
-    logger.info(f"Starting LLM evaluation phase (provider: {provider}, parallel: 4 workers)...")
+    threshold = config.get("scoring", {}).get("llm_pass_threshold", 65)
+    max_workers = get_max_workers(provider)
+    logger.info(
+        f"Starting LLM evaluation phase (provider: {provider}, "
+        f"worker: {max_workers}, soglia: {threshold})..."
+    )
 
     # Get evaluator
     evaluate_fn, client = get_evaluator(provider)
@@ -462,8 +475,8 @@ def run_evaluation() -> None:
     processed = 0
     passed = 0
 
-    # ── Parallel execution with 4 workers ──
-    with ThreadPoolExecutor(max_workers=4) as executor:
+    # ── Esecuzione parallela: 1 worker su Groq, 4 sugli altri provider ──
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
         # Submit all jobs with a small stagger to avoid burst
         futures = {}
         for i, job in enumerate(jobs):
@@ -479,11 +492,11 @@ def run_evaluation() -> None:
                 if evaluation:
                     update_job_evaluation(job['system_id'], evaluation)
                     processed += 1
-                    if evaluation.get('score', 0) >= 60:
+                    if evaluation.get('score', 0) >= threshold:
                         passed += 1
                     logger.info(
                         f"  ✅ {job['title'][:40]} → Score: {evaluation.get('score')}/100 "
-                        f"- {'PASS' if evaluation.get('score', 0) >= 60 else 'REJECT'}"
+                        f"- {'PASS' if evaluation.get('score', 0) >= threshold else 'REJECT'}"
                     )
                 else:
                     logger.warning(f"  ⚠️ Evaluation failed for {job['system_id']}")
