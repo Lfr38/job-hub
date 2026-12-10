@@ -128,6 +128,15 @@ I test si scrivono **ora**, devono **fallire** sul codice attuale (red) e passar
 2. **Keyword negative solo sul titolo.** Il check `:59-69` passa da `text_to_search` a
    `title_lower`. Recupera **722 job su 4.344** (17%) oggi scartati per frasi come
    "*report to the manager*", "*senior team*", "*leading edge*" nella descrizione.
+   ⚠️ **Deroga emersa in Fase 1:** gli anni di esperienza (`5+ years`, `10+ years`…) *devono*
+   continuare a valere su titolo **+** descrizione, altrimenti `tests/test_heuristic_filter.py:109`
+   (`test_five_plus_years_matches`) diventa un falso negativo e si perdono gli annunci che
+   chiedono esperienza nel corpo del testo. Quindi le keyword si dividono in due liste:
+   - `search.negative_keywords` → **solo titolo**: `senior`, `lead`, `principal`, `staff`,
+     `manager`, `director`, `head of`
+   - `search.experience_blocklist` → **titolo + descrizione**: `5+ years`, `10+ years`,
+     `7+ years`, `8+ years`
+   Contratto già codificato in `tests/test_heuristic_filter.py::test_esperienza_in_descrizione_blocca`.
 3. **`local_override` raggiungibile.** Spostare il blocco `local_config` **prima** dei `return`
    anticipati di `pt_required` (`:77-78`) e `remote_required` (`:86-87`), così la compensazione
    `score += 50` (`:129-131`) non è più codice morto.
