@@ -385,8 +385,15 @@ dashboard e il cron lanciano lo stesso codice.
 
 In `job_search_config.yaml`:
 
-- **`arbeitnow: enabled: false`** — 6.920 righe = 84% del DB per 0,7% degli `ai_pass` utili, quasi
-  tutto on-site in Germania.
+- **`arbeitnow: enabled: false`** — 6.920 righe = **84,8% del DB**, di cui 6.081 on-site (87,9%),
+  quasi tutte in Germania.
+  ⚠️ **Correzione dopo la misura** (la versione precedente di questo piano diceva "0,7% degli
+  `ai_pass` utili": era **falso**). Sull'archivio, arbeitnow ha prodotto il **70,7% degli
+  `ai_pass` storici** (58 su 82). Il punto è che quegli `ai_pass` **non sono più raggiungibili**:
+  col filtro di oggi dei 58 sopravvivono in 17, e quei 17 sono **tutti full-time, nessuno
+  part-time, tutti tedeschi**. Con il tetto orario della Fase 4 (classe C ⇒ max 45, soglia 65)
+  nessuno può tornare `ai_pass`: restano 17 chiamate Groq per zero risultati su 6.920 righe di
+  rumore. La fonte si spegne per **costo/resa**, non perché fosse sterile.
 - **`scraper_custom: enabled: false`** (già off, rate-limited).
 - **Attive:** `himalayas`, `wwr`, `remoteok`, `remotive`, `linkedin`, più `manpower`/`randstad`
   (Brescia) se interessano ancora ruoli locali.
@@ -394,7 +401,8 @@ In `job_search_config.yaml`:
   `scoring.heuristic_pass_threshold`, `scoring.llm_pass_threshold`, `notifications.*`,
   `linkedin.filters` (`f_WT`, `f_TPR`, `f_JT`).
 
-**Accettazione Fase 7:** una run senza `arbeitnow` non inserisce job tedeschi on-site.
+**Accettazione Fase 7:** una run senza `arbeitnow` non inserisce job tedeschi on-site, e
+l'orchestratore non la esegue (verificabile dai log: la fonte non compare tra le "Fonti attive").
 
 ---
 
