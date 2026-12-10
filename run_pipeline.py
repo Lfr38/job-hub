@@ -35,11 +35,13 @@ from email_notifier import main as send_notifications
 from heuristic_filter import run_filters
 from ingest_arbeitnow import run as ingest_arbeitnow
 from ingest_himalayas import run as ingest_himalayas
+from ingest_jobicy import run as ingest_jobicy
 from ingest_manpower import run as ingest_manpower
 from ingest_randstad import run as ingest_randstad
 from ingest_remoteok import run as ingest_remoteok
 from ingest_remotive import run as ingest_remotive
 from ingest_wellfound import run as ingest_wellfound
+from ingest_workingnomads import run as ingest_workingnomads
 from ingest_wwr import run as ingest_wwr
 from llm_evaluator import run_evaluation
 from scraper_custom import run as scraper_custom
@@ -56,6 +58,8 @@ INGESTORS = {
     "remoteok":       ("API RemoteOK", ingest_remoteok),
     "wwr":            ("RSS We Work Remotely", ingest_wwr),
     "himalayas":      ("API Himalayas", ingest_himalayas),
+    "jobicy":         ("API Jobicy (geo=europe)", ingest_jobicy),
+    "workingnomads":  ("API Working Nomads", ingest_workingnomads),
     "arbeitnow":      ("API Arbeitnow", ingest_arbeitnow),
     "wellfound":      ("Firecrawl Wellfound", ingest_wellfound),
     "randstad":       ("Firecrawl Randstad", ingest_randstad),
