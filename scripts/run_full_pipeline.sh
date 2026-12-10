@@ -43,7 +43,7 @@ echo ""
 # ── Step 3: LinkedIn scrape (keyword e location dal config YAML) ──
 echo "─── Step 3: LinkedIn Scrape ───"
 timeout 300 python execution/ingest_linkedin.py \
-  --max-jobs 8 --max-total 30 2>&1 || echo "⚠️ LinkedIn scrape non completato (timeout 300s)"
+  --max-jobs 8 2>&1 || echo "⚠️ LinkedIn scrape non completato (timeout 300s)"
 
 echo ""
 
