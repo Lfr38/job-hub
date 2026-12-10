@@ -38,6 +38,9 @@ DEFAULT_MIN_DESCRIPTION_CHARS = 200
 DEFAULT_LOCATION_ALLOWLIST = [
     "italy", "italia", "europe", "europa", "emea", "eu ", " eu",
     "worldwide", "anywhere", "remote", "global",
+    # "CET" non è un luogo ma è il fuso di Simone: Working Nomads scrive
+    # "Time zone: CET (+/- 3 hours)" nella location, ed è esattamente il target.
+    "cet",
 ]
 
 # Fuso orario: media degli offset consentiti. Sotto questa soglia le residenze

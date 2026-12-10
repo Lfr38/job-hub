@@ -93,6 +93,16 @@ search:
     - gig
     - commission only
     - crowdsourc
+    # Fase 8 — lavoro linguistico a cottimo (Jobicy "AI Trainers Network - <lingua>":
+    # 31 dei 63 annunci inseriti il 2026-12-10). Sono la classe D del prompt, che il
+    # tetto porta a 30: meglio scartarli qui che spendere 31 chiamate Groq per nulla.
+    - ai trainer
+    - ai tutor
+    - annotator
+    - data annotator
+    - search evaluator
+    - transcriber
+    - linguist
 
   # Esperienza richiesta — titolo + descrizione: a differenza dei ruoli, "5+ years"
   # vive nel corpo dell'annuncio, non nel titolo.
@@ -270,6 +280,19 @@ sources:
     enabled: true
     max_pages: 10
     page_size: 20
+  jobicy:
+    enabled: true
+    # Filtro geo NATIVO: il rumore US-only viene tagliato alla fonte, non a valle.
+    # `jobGeo` viene comunque passato ai gate come vincolo (es. "UK,  USA" → scartato).
+    geos:
+      - europe
+      - anywhere
+    count: 50          # massimo accettato dall'API
+  workingnomads:
+    enabled: true
+    # La `location` è testo libero: "Time zone: CET (+/- 3 hours)" (13 annunci su 42
+    # il 2026-12-10), "Global", "North America"... passa ai gate come vincolo.
+    # "cet" è nell'allowlist dei gate perché è il fuso di Simone.
   wellfound:
     enabled: true  # Firecrawl
     # description = metadati della lista (titolo/sede/salario), non il testo dell'annuncio
