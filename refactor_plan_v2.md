@@ -222,8 +222,12 @@ part-time** (va dedotto).
 
 ### 6.4 `execution/ingest_remotive.py`
 
-- Categorie configurabili dal YAML: `software-dev` + `devops-sysadmin`, `customer-support`, `qa`.
-- Pulire e troncare l'HTML della descrizione.
+- ⚠️ **Premessa smentita (verificata live il 2026-12-10):** l'API pubblica **ignora** il parametro
+  `category` — `software-dev`, `devops-sysadmin`, `customer-support` e `qa` restituiscono gli
+  stessi **14** annunci. Non si estendono le categorie: un solo fetch (un loop sarebbe lo stesso
+  payload ripetuto 4 volte), limite documentato nel codice e nel YAML. Remotive è una fonte
+  marginale (~14 annunci totali): non ci si investe.
+- Pulire e troncare l'HTML della descrizione (fatto: `_clean_html()`).
 
 ### 6.5 `execution/ingest_linkedin.py`
 
