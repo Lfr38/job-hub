@@ -48,7 +48,7 @@ run_pipeline.py  (orchestratore)
 | `execution/llm_evaluator.py` | Multi-provider AI evaluation (Gemini/DS/OAI/Claude) |
 | `execution/generate_report.py` | Google Sheets reporting |
 
-## the candidate's Profile (for AI evaluation)
+## Candidate Profile (for AI evaluation)
 
 - Background: 3 years Help Desk IT support, Python automation, MySQL, networking
 - Certs: Google Cybersecurity Professional, Google IT Support

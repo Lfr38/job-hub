@@ -1,8 +1,8 @@
 # 🤖 Job Hub — Pipeline di ricerca lavoro automatizzata
 
-> Cerca, filtra e valuta offerte di lavoro su 9 fonti (LinkedIn, Remotive, RemoteOK,
-> We Work Remotely, Himalayas, Arbeitnow, Wellfound, Randstad, Manpower)
-> con AI, e ricevi via email solo quelle che fanno per te.
+> Cerca, filtra e valuta offerte di lavoro da 8 fonti (LinkedIn, Remotive, RemoteOK,
+> We Work Remotely, Himalayas, Jobicy, Working Nomads, Wellfound) con l'AI, e ricevi via
+> email solo quelle che fanno per te. Ogni fonte si accende o si spegne dal YAML.
 
 ---
 
@@ -11,7 +11,7 @@
 Quattro fasi, un solo orchestratore (`run_pipeline.py`):
 
 ```
-INGESTION (9 fonti)  ──>  FILTRO EURISTICO  ──>  AI EVALUATION  ──>  EMAIL
+INGESTION (8 fonti)  ──>  FILTRO EURISTICO  ──>  AI EVALUATION  ──>  EMAIL
 + gate deterministici      soglia dal config      Groq, 1 worker      solo ai_pass
 (geo, fuso, scadenza)     keyword/remote/PT                            mai notificati
 ```
@@ -20,10 +20,11 @@ INGESTION (9 fonti)  ──>  FILTRO EURISTICO  ──>  AI EVALUATION  ──> 
    fallisce, le altre girano. Prima di salvare, i **gate deterministici** (`execution/gates.py`)
    scartano gli annunci non valutabili: descrizione vuota, annuncio scaduto, residenza
    obbligatoria fuori UE, fusi orari incompatibili, vincoli di lingua nel testo.
-2. **Filtro euristico** — punteggio su titolo, keyword, remote, part-time, zona Brescia.
+2. **Filtro euristico** — punteggio su titolo, keyword, remote e part-time.
    Sotto `scoring.heuristic_pass_threshold` l'annuncio non arriva all'AI.
-3. **AI evaluation** — Groq classifica prima l'orario di lavoro (part-time/async,
-   compatibile con 05:00-14:00 CET, standard, gig) e poi dà un punteggio 0-100 con tetto.
+3. **AI evaluation** — l'AI classifica prima l'orario di lavoro (part-time/async, full-time
+   compatibile con la tua fascia oraria, full-time standard, gig) e solo dopo dà un punteggio
+   0-100, con un tetto per classe: un full-time standard non può superare la soglia.
    Sopra `scoring.llm_pass_threshold` diventa `ai_pass`.
 4. **Notifica email** — manda gli `ai_pass` mai notificati (`notified_at IS NULL`) e li
    marca `notified`: nessun annuncio valutato in ritardo va perso.
@@ -60,29 +61,43 @@ cp .env.example .env   # non esiste? crealo da zero
 
 ## 🔧 Configurazione
 
-### 1. Segreti — due file, in ordine di precedenza
+### 1. Segreti — `.env`, e un ambiente condiviso opzionale
 
-**Nessuno dei due va in git.**
+**Nessuno di questi file va in git.**
 
-1. **Ambiente condiviso (`~/.hermes/.env`)** — le credenziali che servono a più progetti.
-   Oggi ci stanno Gmail/SMTP e il token Apify.
-2. **`.env` del progetto** — solo ciò che è specifico di Job Hub (provider AI, Google).
+1. **`.env` del progetto** — i segreti di Job Hub: provider AI, Gmail, Apify.
+   Parti da `.env.example`: contiene solo segnaposto.
+2. **Ambiente condiviso** (opzionale) — se hai già un `.env` unico per più progetti, Job Hub
+   legge anche quello (`$HERMES_HOME/.env`, default `~/.hermes/.env`) e ci pesca le
+   credenziali che gli servono, senza duplicarle.
 
-L'ordine è: variabili già esportate nell'ambiente → `.env` del progetto → `~/.hermes/.env`.
-Il segreto specifico batte quello generico, e l'export a mano batte entrambi.
+Precedenza: variabili già esportate nell'ambiente → `.env` del progetto → ambiente condiviso.
+Il segreto specifico batte quello generico, l'export a mano batte entrambi.
 Il caricamento lo fa `config_loader.load_shared_env()`: **`load_dotenv()` da solo non basta**,
-vede un file solo e la pipeline perderebbe le credenziali SMTP senza dire niente.
+vede un file solo e la pipeline perderebbe le credenziali in silenzio.
 
 ```bash
-# ~/.hermes/.env — comune a tutti i progetti
-EMAIL_ADDRESS=your.email@gmail.com
-EMAIL_PASSWORD=app_password_gmail_16_caratteri
-
-# .env del progetto — specifico di Job Hub
+# .env del progetto — copia .env.example e riempi
 GROQ_API_KEY=gsk_tua_chiave_qui
-# DEEPSEEK_API_KEY=sk-...
+
+# Gmail: mittente e password per app
+EMAIL_ADDRESS=tua.email@gmail.com
+EMAIL_PASSWORD=password_app_gmail_senza_spazi
+
+# Dove arrivano i report
+NOTIFY_EMAIL_TO=tuo.indirizzo@example.com
+
+# Opzionali
+# NOTIFY_DASHBOARD_URL=http://localhost:8080
+# APIFY_TOKEN=apify_api_...
+# DEEPSEEK_API_KEY=***
 # GOOGLE_API_KEY=AIza...
 ```
+
+> Mittente, destinatario e URL della dashboard **non** stanno nel YAML — quello è versionato.
+> `notifications.*` in `job_search_config.yaml` resta vuoto e i valori arrivano dall'ambiente
+> qui sopra; se preferisci scriverli nel YAML, il valore del YAML ha la precedenza
+> (ma non committarlo).
 
 > **💡 Per Groq**: registrati su https://console.groq.com, API gratuita con 6000 token/minuto (abbastanza per ~6-7 valutazioni/minuto). Consigliato come provider predefinito perché veloce, stabile e con tier gratuito generoso.
 
@@ -113,37 +128,61 @@ search:
 scoring:
   title_match: 30       # Punteggio per match nel titolo
   keyword_match: 10     # Punteggio per ogni keyword trovata
-  ai_pass_threshold: 25 # Soglia per passare all'AI
+  heuristic_pass_threshold: 25   # Soglia per passare all'AI
+  llm_pass_threshold: 65         # Soglia per essere notificati
 
 sources:
   linkedin:
-    keywords:           # Parole cercate su LinkedIn
+    keywords:           # Parole cercate
       - cybersecurity
       - sicurezza informatica
-      - guardia giurata
+      - python developer
       - ...
 ```
 
 ### 3. 🔐 LinkedIn (Apify oppure endpoint guest)
 
-Non servono più né cookie né browser. Due livelli, in `sources.linkedin.mode`:
+Non servono né cookie né browser. Due livelli, in `sources.linkedin.mode`
+(`auto` | `apify` | `guest`; `auto` è il default e fa fallback da solo):
 
 1. **Apify** (primario) — metti `APIFY_TOKEN` in `.env`, preso da
-   [console.apify.com](https://console.apify.com). Usa l'actor
-   `bebity/linkedin-jobs-scraper`, con un tetto di spesa per run
-   (`maxTotalChargeUsd`, default 0.15 $).
+   [console.apify.com](https://console.apify.com). Usa l'actor `bebity/linkedin-jobs-scraper`,
+   con un tetto di spesa **per run** in `sources.linkedin.apify.maxTotalChargeUsd`.
 2. **Endpoint guest** (fallback automatico) — si attiva da solo se `APIFY_TOKEN` manca o se
    Apify risponde 401/402/403. Usa gli endpoint pubblici che LinkedIn serve ai visitatori
    non autenticati: nessun account, nessun cookie. Si ferma al primo `429` e ha un tetto di
-   `guest_max_jobs` annunci per run.
+   `guest_max_jobs` annunci per run. **In pratica regge 2-3 annunci per run**: serve solo a
+   non restare a secco, non a fare volume.
 
-Le ricerche stanno in `sources.linkedin.search_urls`: URL come li vedi nel browser, con
-`f_WT=2` (solo remoto) e `f_TPR=r86400` (ultime 24h). Per le ricerche USA/Worldwide va
-aggiunto `f_JT=P` (solo part-time), altrimenti si consumano crediti su full-time che il
-tetto orario scarterebbe comunque.
+**Come si configurano le ricerche.** Su Apify si usano i **filtri strutturati**
+(`sources.linkedin.apify.searches`): ogni voce è una croce di `titles` × `locations`, con
+`rows` per ricerca. I codici sono quelli dell'actor (letti dal suo schema):
 
-**Costo**: pay-per-event, $1,00 / 1.000 annunci. Con 8 URL × 25 = 200 annunci si spendono
-~$0,20 per run; i $5 regalati ogni mese coprono ~25 run.
+| Campo | Valori |
+|---|---|
+| `workTypes` | `1` = on-site, `2` = remote, `3` = hybrid |
+| `contractTypes` | `F` full-time, `P` part-time, `C` contract, `T` temp, `I` internship, `V` volunteer |
+| `publishedAt` | `r86400` = 24h, `r604800` = settimana, `r2592000` = mese |
+
+```yaml
+apify:
+  searches:
+    - label: "remoto in UE"
+      titles: [cybersecurity, python developer]
+      locations: [European Union]
+      rows: 12
+      workTypes: ["2"]        # solo remote
+      contractTypes: ["P"]    # solo part-time: non paghi full-time fuori target
+      publishedAt: r86400
+```
+
+`startUrls` **non funziona** in questa build dell'actor (v2.1.3): è accettato dallo schema ma
+la run finisce con il dataset vuoto. Se un giorno riprendesse a funzionare, resta più comodo
+il filtro strutturato, che è anche leggibile.
+
+**Costo**: pay-per-event, $1,00 / 1.000 annunci più un evento per ricerca. Misurato: una
+run con 4 titoli × 2 sedi × 12 annunci + una con 2 × 2 × 10 costa **~$0,09** e restituisce
+~60 annunci. I $5 regalati ogni mese coprono ~55 giri.
 
 #### MCP server Apify (opzionale — per l'agente, non per la pipeline)
 
@@ -184,23 +223,37 @@ ai:
 ### Manuale
 ```bash
 source venv/bin/activate
-cd /path/to/job-hub
-bash scripts/run_full_pipeline.sh
+cd percorso/di/job-hub
+./scripts/run_full_pipeline.sh
 ```
 
-### Con cron (automatico — Hermes Agent)
+### Con cron
+
+Lo scheduler lancia uno script che deve stare nella sua cartella (`$HERMES_HOME/scripts/` per
+Hermes). **Fallo delegare al progetto invece di copiare i comandi**: due copie della pipeline
+divergono in silenzio, e quella che gira davvero non è più quella che stai leggendo.
+
 ```bash
-hermes cronjob create \
-  --name linkedin-jobs-daily \
-  --schedule "0 8,14 * * *" \
+cat > "$HERMES_HOME/scripts/run_full_pipeline.sh" <<'EOF'
+#!/bin/bash
+exec /percorso/di/job-hub/scripts/run_full_pipeline.sh "$@"
+EOF
+chmod +x "$HERMES_HOME/scripts/run_full_pipeline.sh"
+
+hermes cron create "30 7 * * *" \
+  --name job-hub-pipeline \
   --script run_full_pipeline.sh \
   --no-agent \
-  --workdir /path/to/job-hub
+  --workdir /percorso/di/job-hub \
+  --timezone Europe/Rome
 ```
 
-La pipeline esegue: Remotive → Arbeitnow → LinkedIn → filtro → AI → email.
+`--timezone` serve perché l'orario del cron è quello del fuso indicato: senza, un host in UTC
+farebbe partire il giro un'ora o due fuori orario. Con un normale `crontab`:
+`30 7 * * * /percorso/di/job-hub/scripts/run_full_pipeline.sh`.
 
-> **⚠️ Nota**: lo script usa `timeout 300` su LinkedIn perché Playwright può impiegare anche 3-4 minuti con 8 keyword. Se il tuo server ha poca RAM (es. 2GB Pentium), il timeout è tuo amico.
+La pipeline esegue le fasi nell'ordine di `run_pipeline.py`: ingestion di tutte le fonti
+accese → filtri → AI → email. Quale fonte gira lo decide `sources.*.enabled` nel YAML.
 
 ---
 
@@ -208,27 +261,23 @@ La pipeline esegue: Remotive → Arbeitnow → LinkedIn → filtro → AI → em
 
 ```
 job-hub/
-├── .env                    # ❌ Segreti (NON in git)
-├── .gitignore
-├── job_search_config.yaml  # ✅ Config condivisa
+├── .env.example            # ✅ solo segnaposto, va in git
+├── .env                    # ❌ segreti (NON in git)
+├── job_search_config.yaml  # ✅ config condivisa, senza dati personali
 ├── requirements.txt
+├── run_pipeline.py             # orchestratore unico
 ├── scripts/
-│   └── run_full_pipeline.sh    # Pipeline orchestrata
+│   ├── run_full_pipeline.sh    # wrapper: venv + .env + run_pipeline.py
+│   └── dry_run_calibration.py  # calibra i filtri sul DB archivio (read-only)
 ├── execution/
-│   ├── config_loader.py        # Carica il YAML
-│   ├── db_client.py            # SQLite wrapper
-│   ├── ingest_remotive.py      # Scraper Remotive
-│   ├── ingest_arbeitnow.py     # Scraper Arbeitnow
-│   ├── ingest_linkedin.py      # Scraper LinkedIn (cookie)
-│   ├── heuristic_filter.py     # Filtro veloce
-│   ├── llm_evaluator.py        # Valutazione AI (Groq)
-│   ├── email_notifier.py       # Notifica email
-│   └── config_loader.py        # Lettura config YAML
-├── secrets/                    # ❌ NON in git
-│   ├── linkedin_cookies.json   # Cookie LinkedIn
-│   └── credentials.json        # OAuth Google (Sheets)
-├── directives/
-│   └── job_hunt_remotive.md
+│   ├── config_loader.py        # YAML + segreti (progetto → ambiente condiviso)
+│   ├── db_client.py            # wrapper SQLite
+│   ├── gates.py                # gate deterministici (geo, fuso, scadenza, lingua)
+│   ├── heuristic_filter.py     # filtro veloce
+│   ├── llm_evaluator.py        # valutazione AI
+│   ├── email_notifier.py       # notifica email
+│   └── ingest_*.py             # un modulo per fonte (remotive, remoteok, jobicy, ...)
+├── tests/
 ├── webui.py                # Web UI di consultazione
 └── .tmp/
     └── jobs.db             # Database SQLite
@@ -287,20 +336,32 @@ parallele della pipeline.
 
 ## 🤝 Fork personale o clone
 
-Se qualcuno fork/clona questo repo:
+Se cloni questo repo per usarlo tu:
 
-1. Seguire la guida rapida sopra
-2. Creare un **proprio** `.env` con le **proprie** API key
-3. Eventualmente modificare `job_search_config.yaml` per filtri personalizzati
-4. Per LinkedIn, esportare i **propri** cookie
+1. Segui la guida rapida e crea il **tuo** `.env` dalle chiavi elencate in `.env.example`.
+2. Sostituisci il **tuo** profilo nel prompt di `execution/llm_evaluator.py`: ruoli cercati,
+   livello di esperienza, fascia oraria, lingue. È l'unico punto che parla del candidato.
+3. Adatta `job_search_config.yaml`: ruoli target, keyword, fonti accese, ricerche LinkedIn.
+4. Se usi Apify, metti il **tuo** token; senza token la pipeline resta sul fallback guest.
 
-**Niente credenziali del proprietario originale** finiscono nel repo, né nella storia git.
+**Nel repo non ci sono credenziali, recapiti né IP di nessuno**: segreti nell'ambiente,
+config versionata con i campi sensibili vuoti. Se cambi questo file, controlla di non
+avercene messi: `git grep -nE "@|192\\.168\\."` è un buon controllo prima di committare.
 
 ---
 
 ## 🧠 Note tecniche
 
-- **Timeout LinkedIn**: Playwright con 14 keyword × 2 location può richiedere minuti. L'orchestratore lo lancia come sottoprocesso con `sources.linkedin.timeout_seconds` (default 300) e, se scade, prosegue senza.
-- **Rate limit Groq**: 6000 TPM. La concorrenza è 1 worker su Groq (`get_max_workers()`), 4 sugli altri provider: il vecchio "pacing" calcolava un'attesa e non la applicava mai, quindi è stato rimosso invece di essere finto.
-- **Browser restart**: dopo 5 iterazioni keyword×location, il browser Playwright viene riavviato per evitare memory leak.
-- **Anti signup**: se LinkedIn restituisce la pagina "Iscriviti a LinkedIn" invece dei risultati, lo scraper salta la keyword.
+- **LinkedIn senza browser**: due livelli in `sources.linkedin.mode`. Apify costa ~$0,09 per
+  giro e regge il volume; l'endpoint guest è gratis ma si ferma a 2-3 annunci per run (429).
+  Se una run Apify finisce `FAILED`, il fallback si attiva: un guasto non deve sembrare
+  "zero annunci trovati".
+- **Rate limit Groq**: 6000 TPM. La concorrenza è 1 worker su Groq (`get_max_workers()`),
+  4 sugli altri provider: il vecchio "pacing" calcolava un'attesa e non la applicava mai,
+  quindi è stato rimosso invece di essere finto.
+- **Un solo orchestratore**: `run_pipeline.py`. Il wrapper, il cron e i pulsanti della
+  dashboard chiamano lo stesso codice — versioni parallele della pipeline sono il modo più
+  rapido per far divergere ciò che testi da ciò che gira.
+- **Login wall**: se LinkedIn restituisce la pagina "Iscriviti a LinkedIn" invece dei
+  risultati, il parsing non trova annunci (lista vuota) e lo scraper passa avanti: nessun
+  crash, nessun annuncio inventato.

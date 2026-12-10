@@ -33,10 +33,26 @@ DB_PATH = os.path.join(os.path.dirname(__file__), '..', '.tmp', 'jobs.db')
 SMTP_SERVER = "smtp.gmail.com"
 SMTP_PORT = 465
 
+
+def _resolve(config_value, *env_names: str) -> str:
+    """
+    Valore dalla config YAML se compilato, altrimenti dal primo nome d'ambiente presente.
+
+    Nel YAML i campi sono vuoti perché quel file è versionato: recapiti e IP stanno
+    nell'ambiente, che non finisce in git. `""` se non c'è niente da nessuna delle due parti.
+    """
+    for candidate in (config_value, *(os.getenv(n) for n in env_names)):
+        if candidate and str(candidate).strip():
+            return str(candidate).strip()
+    return ""
+
+
 _notifications = (get_config().get("notifications") or {})
-EMAIL_FROM = _notifications.get("email_from", "your.email@gmail.com")
-EMAIL_TO = _notifications.get("email_to", "your.address@example.com")
-DASHBOARD_URL = _notifications.get("dashboard_url", "http://localhost:8080")
+
+# Nessun indirizzo di default nel codice: il repo non deve contenere recapiti di nessuno.
+EMAIL_FROM = _resolve(_notifications.get("email_from"), "EMAIL_ADDRESS")
+EMAIL_TO = _resolve(_notifications.get("email_to"), "NOTIFY_EMAIL_TO")
+DASHBOARD_URL = _resolve(_notifications.get("dashboard_url"), "NOTIFY_DASHBOARD_URL")
 
 # Segreto: solo da ambiente, letto a runtime (non congelato in un default)
 EMAIL_PASSWORD = os.getenv("EMAIL_PASSWORD")
@@ -149,15 +165,24 @@ def build_email_body(jobs):
             </div>
             """
 
-    html += f"""
+    if DASHBOARD_URL:
+        html += f"""
     <div style="margin-top:20px;text-align:center">
       <a href="{DASHBOARD_URL}?status=ai_pass" style="display:inline-block;padding:10px 24px;border-radius:8px;background:#238636;color:#fff;text-decoration:none;font-size:14px;font-weight:600">
         📊 Vedi tutti su Dashboard
       </a>
     </div>
+"""
 
+    # Senza URL configurato il pulsante non esiste: un link rotto è peggio di nessun link.
+    link_dashboard = (
+        f' · <a href="{DASHBOARD_URL}" style="color:#58a6ff">Dashboard</a>' if DASHBOARD_URL else ""
+    )
+    firma = EMAIL_FROM or "Job Hub"
+
+    html += f"""
     <p style="color:#8b949e;font-size:11px;margin-top:20px;text-align:center">
-      Job Hub · {EMAIL_FROM} · <a href="{DASHBOARD_URL}" style="color:#58a6ff">Dashboard</a>
+      Job Hub · {firma}{link_dashboard}
     </p>
     </div></body></html>
     """
@@ -169,6 +194,13 @@ def send_email(subject, html_body):
     password = EMAIL_PASSWORD          # letta a runtime, così un test la può sostituire
     if not password:
         logger.error("EMAIL_PASSWORD assente: nessuna email inviata (controlla .env)")
+        return False
+
+    if not EMAIL_FROM or not EMAIL_TO:
+        logger.error(
+            "Mittente o destinatario mancante: imposta EMAIL_ADDRESS e NOTIFY_EMAIL_TO "
+            "nell'ambiente (oppure notifications.email_from/email_to nel YAML)."
+        )
         return False
 
     from email.mime.multipart import MIMEMultipart

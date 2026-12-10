@@ -13,10 +13,17 @@ ai:
 
 # Notifiche email — era tutto hardcoded in email_notifier.py (e l'URL della dashboard
 # duplicato in due file). La password SMTP resta in .env: EMAIL_PASSWORD
+#
+# QUI NON VA NESSUN DATO PERSONALE: questo file è in git. Lasciando i campi vuoti i valori
+# arrivano dall'ambiente, che non è versionato:
+#   email_from     -> EMAIL_ADDRESS
+#   email_to       -> NOTIFY_EMAIL_TO
+#   dashboard_url  -> NOTIFY_DASHBOARD_URL
+# Un valore scritto qui ha la precedenza sull'ambiente.
 notifications:
-  email_from: your.email@gmail.com
-  email_to: your.address@example.com
-  dashboard_url: "http://localhost:8080"
+  email_from: ""
+  email_to: ""
+  dashboard_url: ""
 
 search:
   # Ruoli che cerchiamo (match sul titolo dell'annuncio)
@@ -164,9 +171,9 @@ search:
       - da remoto
       - smart working
 
-  # v3 "Solo Estero": la ricerca locale (Brescia) è stata rimossa. Il blocco
-  # `local` non esiste più e `heuristic_filter.py` non ha più il bypass:
-  # un portierato a Brescia oggi viene valutato come qualsiasi altro annuncio.
+  # v3 "Solo Estero": la ricerca locale è stata rimossa. Il blocco `local` non
+  # esiste più e `heuristic_filter.py` non ha più il bypass: un annuncio locale
+  # oggi viene valutato come qualsiasi altro.
 
 scoring:
   # Punteggi per il filtro euristico

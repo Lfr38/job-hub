@@ -140,7 +140,7 @@ def build_evaluation_prompt(job: Dict[str, Any]) -> str:
 
     prompt = f"""You are a career coach evaluating job listings for the candidate, an Italian IT professional.
 
-**the candidate's Profile:**
+**Candidate Profile:**
 - Background: 3 years Help Desk IT support, Python automation, MySQL, networking
 - Certifications: Google Cybersecurity & IT Support Professional
 - Skills: Python, Django, Node.js, Linux, AD, pfSense
