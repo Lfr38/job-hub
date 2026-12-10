@@ -63,7 +63,13 @@ load_dotenv()
 logger = logging.getLogger("LinkedIn")
 
 APIFY_ACTOR = "bebity~linkedin-jobs-scraper"
-APIFY_RUN_URL = f"https://api.apify.com/v2/acts/{APIFY_ACTOR}/run-sync-get-dataset-items"
+# Flusso a due passi (avvio run → attesa → lettura dataset). NON si usa
+# `run-sync-get-dataset-items`: verificato live il 2026-12-10 che su questo actor
+# risponde 201 con body VUOTO mentre il dataset contiene gli annunci (l'actor scrive
+# dopo la chiusura del container). Il body sincrono è una corsa, il dataset è la verità.
+APIFY_RUNS_URL = f"https://api.apify.com/v2/acts/{APIFY_ACTOR}/runs"
+APIFY_RUN_STATUS_URL = "https://api.apify.com/v2/actor-runs/{run_id}"
+APIFY_DATASET_ITEMS_URL = "https://api.apify.com/v2/datasets/{dataset_id}/items"
 GUEST_SEARCH = "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search"
 GUEST_DETAIL = "https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{job_id}"
 
@@ -74,9 +80,18 @@ USER_AGENT = (
 
 DEFAULT_MODE = "auto"
 DEFAULT_GUEST_CAP = 20
-DEFAULT_MAX_ROWS = 25
-DEFAULT_MAX_CHARGE_USD = 0.15
+DEFAULT_ROWS = 12
+DEFAULT_MAX_CHARGE_USD = 0.20
+DEFAULT_RUN_TIMEOUT = 300
+POLL_SECONDS = 5
 GUEST_SLEEP_RANGE = (2.5, 5.0)
+
+# Codici degli enum dello schema dell'actor (letti dall'API, non indovinati)
+WORK_TYPE_REMOTE = "2"          # 1=On-site, 2=Remote, 3=Hybrid
+CONTRACT_PART_TIME = "P"        # F=Full-time, P=Part-time, C=Contract, T=Temp, I=Internship, V=Volunteer
+PUBLISHED_LAST_24H = "r86400"   # r86400=24h, r604800=settimana, r2592000=mese
+
+TERMINAL_STATUSES = ("SUCCEEDED", "FAILED", "ABORTED", "TIMED-OUT")
 
 PART_TIME_KEYWORDS = [
     "part-time", "part time", "parttime", "mezza giornata",
@@ -95,19 +110,20 @@ def load_apify_token() -> str:
     """
     Token Apify, cercato in ordine:
       1. `APIFY_TOKEN` nell'ambiente
-      2. `MCP_APIFY_API_KEY` nell'ambiente — è la chiave che Hermes salva in `.env`
-         quando si configura l'MCP server `apify` con `--auth header`, così **un solo
-         token serve sia all'agente sia alla pipeline**
+      2. `APIFY` / `MCP_APIFY_API_KEY` nell'ambiente — `MCP_APIFY_API_KEY` è la chiave
+         canonica dell'MCP server di Hermes, `APIFY` è quella già presente nel `.env`:
+         con una sola di queste **un solo token serve all'agente e alla pipeline**
       3. i file `.env` noti (progetto, poi `~/.hermes/.env`)
 
     Ritorna stringa vuota se non c'è: il chiamante passa al livello guest.
     """
-    for name in ("APIFY_TOKEN", "MCP_APIFY_API_KEY"):
+    for name in ("APIFY_TOKEN", "APIFY", "MCP_APIFY_API_KEY"):
         value = (os.environ.get(name) or "").strip()
         if value:
             return value
 
     project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    accepted = ("APIFY_TOKEN", "APIFY", "MCP_APIFY_API_KEY", "APIFY_API_TOKEN")
     for env_path in (os.path.join(project_root, ".env"), os.path.expanduser("~/.hermes/.env")):
         if not os.path.exists(env_path):
             continue
@@ -118,7 +134,7 @@ def load_apify_token() -> str:
                     if stripped.startswith("#") or "=" not in stripped:
                         continue
                     name, value = stripped.split("=", 1)
-                    if name.strip() in ("APIFY_TOKEN", "MCP_APIFY_API_KEY", "APIFY_API_TOKEN"):
+                    if name.strip() in accepted:
                         value = value.strip().strip('"').strip("'")
                         if value:
                             return value
@@ -358,60 +374,170 @@ def parse_apify_item(item: dict) -> dict:
     }
 
 
-def _apify_items(cfg: dict, token: str) -> tuple:
+def apify_searches(cfg: dict) -> list:
     """
-    Chiama l'actor Apify. Ritorna (items, motivo): motivo vuoto se è andata bene.
+    Le ricerche strutturate da eseguire (lista `apify.searches` del YAML).
 
-    Input: solo le chiavi dello schema documentato dell'actor
-    (`titles`, `locations`, `rows`, `companyName`, `companyId`, `companyUrls`, `publishedAt`,
-    `easyApply`, `under10Applicants`, `workTypes`, `contractTypes`, `experienceLevels`,
-    `industry`, `startUrls`, `maxRowsPerUrl`, `companyProfile`, `enrichCompany`).
-    Qui si usano `startUrls` — con gli URL espliciti l'actor onora ogni filtro della URL
-    (`f_WT=2`, `f_TPR`, `f_JT`) e **ignora** i filtri strutturati.
-
-    `maxTotalChargeUsd` NON è un campo di input: è un parametro di *run*, quindi viaggia
-    nei query param. Metterlo nel body lo faceva rifiutare dalla validazione dello schema.
-
-    Costo: pay-per-event, da $1,00 / 1.000 annunci (≈ $0,001 per annuncio).
+    Verificato live il 2026-12-10 su questa build dell'actor (v2.1.3): `startUrls` è
+    accettato dallo schema ma **non produce nessun annuncio** (run SUCCEEDED in 6s,
+    dataset vuoto, log fermo al "run plan"); la ricerca strutturata `titles` × `locations`
+    con i filtri funziona (3 annunci, $0,0046). Quindi l'input Apify usa solo i filtri.
     """
+    apify_cfg = cfg.get("apify") or {}
+    searches = []
+    for entry in apify_cfg.get("searches") or []:
+        if not isinstance(entry, dict):
+            continue
+        titles = entry.get("titles") or cfg.get("keywords") or []
+        locations = entry.get("locations") or cfg.get("locations") or []
+        if not titles or not locations:
+            continue
+        searches.append({
+            "label": entry.get("label") or ", ".join(map(str, titles[:2])),
+            "titles": [str(t) for t in titles],
+            "locations": [str(l) for l in locations],
+            "rows": int(entry.get("rows", apify_cfg.get("rows", DEFAULT_ROWS))),
+            "workTypes": entry.get("workTypes", [WORK_TYPE_REMOTE]),
+            "contractTypes": entry.get("contractTypes") or [],
+            "experienceLevels": entry.get("experienceLevels") or [],
+            "publishedAt": entry.get("publishedAt", PUBLISHED_LAST_24H),
+            "easyApply": bool(entry.get("easyApply", False)),
+            "under10Applicants": bool(entry.get("under10Applicants", False)),
+        })
+    return searches
+
+
+def _apify_payload(search: dict, apify_cfg: dict) -> dict:
+    """Body della run: solo chiavi dell'input schema dell'actor (letto dall'API)."""
     payload = {
-        "startUrls": [{"url": entry["url"]} for entry in search_urls(cfg)],
-        "maxRowsPerUrl": int(cfg.get("maxRowsPerUrl", DEFAULT_MAX_ROWS)),
-        "companyProfile": bool(cfg.get("companyProfile", True)),
-        "enrichCompany": bool(cfg.get("enrichCompany", False)),
+        "titles": search["titles"],
+        "locations": search["locations"],
+        "rows": search["rows"],
+        "companyProfile": bool(apify_cfg.get("companyProfile", True)),
+        "enrichCompany": bool(apify_cfg.get("enrichCompany", False)),
     }
+    for key in ("workTypes", "contractTypes", "experienceLevels"):
+        if search.get(key):
+            payload[key] = search[key]
+    if search.get("publishedAt"):
+        payload["publishedAt"] = search["publishedAt"]
+    for key in ("easyApply", "under10Applicants"):
+        if search.get(key):
+            payload[key] = True
+    return payload
 
-    params = {"token": token, "timeout": int(cfg.get("apify_timeout_seconds", 300))}
-    charge = cfg.get("maxTotalChargeUsd", DEFAULT_MAX_CHARGE_USD)
+
+def _start_run(payload: dict, apify_cfg: dict, token: str) -> tuple:
+    """Avvia la run. Ritorna (run, motivo)."""
+    params = {"token": token, "timeout": int(apify_cfg.get("timeout_seconds", DEFAULT_RUN_TIMEOUT))}
+    charge = apify_cfg.get("maxTotalChargeUsd", DEFAULT_MAX_CHARGE_USD)
     if charge:
         params["maxTotalChargeUsd"] = float(charge)
 
     try:
         response = requests.post(
-            APIFY_RUN_URL,
+            APIFY_RUNS_URL,
             params=params,
             json=payload,
             headers={"Content-Type": "application/json"},
-            timeout=int(cfg.get("apify_timeout_seconds", 300)) + 30,
+            timeout=60,
         )
     except requests.RequestException as e:
-        return [], f"Apify irraggiungibile: {e}"
+        return {}, f"Apify irraggiungibile: {e}"
 
     if response.status_code in (401, 402, 403):
-        return [], f"Apify HTTP {response.status_code}: credito/quota/token non utilizzabile"
+        return {}, f"Apify HTTP {response.status_code}: credito/quota/token non utilizzabile"
     if response.status_code == 429:
-        return [], "Apify HTTP 429: rate limit"
+        return {}, "Apify HTTP 429: rate limit"
     if response.status_code >= 400:
-        return [], f"Apify HTTP {response.status_code}"
+        return {}, f"Apify HTTP {response.status_code}: {response.text[:120]}"
 
     try:
-        data = response.json()
+        run = (response.json() or {}).get("data") or {}
     except ValueError:
-        return [], "Apify: risposta non JSON"
+        return {}, "Apify: risposta non JSON"
+    if not run.get("id"):
+        return {}, "Apify: nessun id di run nella risposta"
+    return run, ""
 
-    items = data if isinstance(data, list) else (data.get("items") or data.get("data") or [])
-    if not isinstance(items, list):
-        return [], "Apify: formati di risposta inattesi"
+
+def _wait_run(run_id: str, apify_cfg: dict, token: str) -> tuple:
+    """Attende la fine della run (poll). Ritorna (status, motivo)."""
+    timeout = int(apify_cfg.get("timeout_seconds", DEFAULT_RUN_TIMEOUT))
+    deadline = time.time() + timeout + 60
+    url = APIFY_RUN_STATUS_URL.format(run_id=run_id)
+    status = "READY"
+
+    while time.time() < deadline:
+        try:
+            data = (requests.get(url, params={"token": token}, timeout=30).json() or {}).get("data") or {}
+        except (requests.RequestException, ValueError) as e:
+            return "ERROR", f"Apify: stato della run non leggibile ({e})"
+        status = data.get("status") or status
+        if status in TERMINAL_STATUSES:
+            return status, ""
+        time.sleep(POLL_SECONDS)
+
+    return status, f"Apify: run non conclusa entro {timeout}s (stato {status})"
+
+
+def _dataset_items(dataset_id, token: str) -> tuple:
+    """
+    Legge gli annunci dal dataset della run.
+
+    Non si usa il body di `run-sync-get-dataset-items`: il 2026-12-10 ha restituito
+    201 con `[]` mentre lo stesso dataset conteneva 3 annunci.
+    """
+    if not dataset_id:
+        return [], "Apify: la run non ha dataset"
+    try:
+        response = requests.get(
+            APIFY_DATASET_ITEMS_URL.format(dataset_id=dataset_id),
+            params={"token": token, "limit": 1000},
+            timeout=60,
+        )
+        response.raise_for_status()
+        data = response.json()
+    except (requests.RequestException, ValueError) as e:
+        return [], f"Apify: dataset non leggibile ({e})"
+    return (data if isinstance(data, list) else []), ""
+
+
+def _apify_items(cfg: dict, token: str) -> tuple:
+    """
+    Esegue le ricerche strutturate su Apify. Ritorna (items, motivo).
+
+    Al primo errore di credito/quota/token si ferma e lascia il turno al livello guest.
+    """
+    apify_cfg = cfg.get("apify") or {}
+    searches = apify_searches(cfg)
+    if not searches:
+        return [], "Apify: nessuna ricerca configurata (sources.linkedin.apify.searches)"
+
+    items, motivo = [], ""
+    for search in searches:
+        logger.info(
+            f"   Apify: «{search['label']}» — {len(search['titles'])} titoli × "
+            f"{len(search['locations'])} sedi, max {search['rows']}/ricerca"
+        )
+        run, motivo = _start_run(_apify_payload(search, apify_cfg), apify_cfg, token)
+        if motivo:
+            logger.warning(f"   Apify: {motivo}")
+            return items, motivo
+
+        status, motivo = _wait_run(run["id"], apify_cfg, token)
+        if status != "SUCCEEDED":
+            logger.warning(f"   Apify: run {run['id']} {status} — {motivo or 'nessun esito'}")
+            return items, motivo or f"Apify: run {status}"
+
+        found, motivo = _dataset_items(run.get("defaultDatasetId"), token)
+        if motivo:
+            return items, motivo
+        logger.info(
+            f"   Apify: {len(found)} annunci (run {run['id']}, costo {run.get('usageTotalUsd')})"
+        )
+        items.extend(found)
+
     return items, ""
 
 

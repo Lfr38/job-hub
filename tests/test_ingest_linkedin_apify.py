@@ -287,32 +287,77 @@ DOCUMENTED_ITEM = {
 }
 
 
-def test_payload_apify_rispetta_lo_schema_documentato(cattura, monkeypatch):
+CATURATO = {}
+
+
+@pytest.fixture
+def cfg_apify(monkeypatch):
+    """Una sola ricerca strutturata: i test non dipendono da quante ne ha il YAML."""
+    cfg = {
+        "mode": "auto",     # auto = Apify primario, guest se Apify non produce nulla
+        "apify": {
+            "searches": [{
+                "label": "test",
+                "titles": ["cybersecurity"],
+                "locations": ["Italy"],
+                "rows": 3,
+                "workTypes": ["2"],
+                "publishedAt": "r86400",
+            }],
+            "timeout_seconds": 5,
+            "maxTotalChargeUsd": 0.2,
+        },
+    }
+    monkeypatch.setattr(li, "linkedin_config", lambda config=None: cfg)
+    monkeypatch.setattr(li, "POLL_SECONDS", 0)
+    return cfg
+
+
+def _apify_finto(monkeypatch, items, status="SUCCEEDED"):
+    """Apify finto: POST avvia la run, GET dà stato e dataset, guest risponde 429."""
+    def finto_post(url, **kwargs):
+        CATURATO["url"] = url
+        CATURATO["params"] = kwargs.get("params") or {}
+        CATURATO["json"] = kwargs.get("json") or {}
+        return _Resp(201, json_data={"data": {
+            "id": "run-1", "defaultDatasetId": "ds-1", "status": "READY",
+        }})
+
+    def finto_get(url, **kwargs):
+        if "actor-runs" in url:
+            return _Resp(200, json_data={"data": {"status": status}})
+        if "/datasets/" in url:
+            return _Resp(200, json_data=items)
+        return _Resp(429)          # endpoint guest
+
+    monkeypatch.setattr(li.requests, "post", finto_post)
+    monkeypatch.setattr(li.requests, "get", finto_get)
+
+
+def test_payload_apify_rispetta_lo_schema_documentato(cattura, cfg_apify, monkeypatch):
     """
-    Il body della chiamata può contenere SOLO chiavi dell'input schema dell'actor:
+    Il body della run può contenere SOLO chiavi dell'input schema dell'actor:
     una chiave in più fa rifiutare la run dalla validazione.
     `maxTotalChargeUsd` è un parametro di run e deve viaggiare nei query param.
     """
-    catturato = {}
-
-    def finto_post(url, **kwargs):
-        catturato["params"] = kwargs.get("params") or {}
-        catturato["json"] = kwargs.get("json") or {}
-        return _Resp(200, json_data=[DOCUMENTED_ITEM])
-
-    monkeypatch.setattr(li.requests, "post", finto_post)
-    monkeypatch.setattr(li.requests, "get", lambda url, **k: _Resp(429))
+    _apify_finto(monkeypatch, [DOCUMENTED_ITEM])
 
     li.run(apify_token="tok-123")
 
-    extra = set(catturato["json"]) - ACTOR_INPUT_SCHEMA
+    body = CATURATO["json"]
+    extra = set(body) - ACTOR_INPUT_SCHEMA
     assert not extra, f"chiavi non previste dallo schema dell'actor: {sorted(extra)}"
-    assert "maxTotalChargeUsd" not in catturato["json"], (
+    assert "maxTotalChargeUsd" not in body, (
         "maxTotalChargeUsd non è un input dell'actor: va nei query param della run"
     )
-    assert "maxTotalChargeUsd" in catturato["params"]
-    assert catturato["params"]["token"] == "tok-123"
-    assert catturato["json"]["startUrls"], "le ricerche devono essere passate come startUrls"
+    assert CATURATO["params"]["maxTotalChargeUsd"] == 0.2
+    assert CATURATO["params"]["token"] == "tok-123"
+    assert body["titles"] == ["cybersecurity"]
+    assert body["workTypes"] == ["2"], "codice enum 2 = Remote, letto dallo schema"
+    assert "startUrls" not in body, (
+        "startUrls è accettato ma non produce annunci in questa build dell'actor: "
+        "verificato live (run SUCCEEDED, dataset vuoto)"
+    )
 
 
 def test_parse_apify_item_con_i_nomi_documentati():
@@ -336,14 +381,34 @@ def test_worktype_non_remoto_imposta_is_remote_false():
     assert fields["remote_type"] == "on-site"
 
 
-def test_annuncio_chiuso_viene_scartato(cattura, monkeypatch):
+def test_annuncio_chiuso_viene_scartato(cattura, cfg_apify, monkeypatch):
     """`jobState: CLOSED` (con enrichCompany) = non più candidabile: zero chiamate AI."""
-    monkeypatch.setattr(li.requests, "post", lambda url, **k: _Resp(
-        200, json_data=[{**DOCUMENTED_ITEM, "jobState": "CLOSED"}]
-    ))
-    monkeypatch.setattr(li.requests, "get", lambda url, **k: _Resp(429))
+    _apify_finto(monkeypatch, [{**DOCUMENTED_ITEM, "jobState": "CLOSED"}])
 
     esito = li.run(apify_token="tok-123")
 
     assert cattura == [], "un annuncio chiuso non deve essere salvato"
     assert esito["discarded"].get("annuncio chiuso") == 1
+
+
+def test_apify_run_fallita_lascia_il_turno_al_guest(cattura, cfg_apify, monkeypatch):
+    """Una run FAILED non deve sembrare 'zero annunci': deve attivare il fallback."""
+    def finto_post(url, **kwargs):
+        return _Resp(201, json_data={"data": {"id": "run-1", "defaultDatasetId": "ds-1"}})
+
+    def finto_get(url, **kwargs):
+        if "actor-runs" in url:
+            return _Resp(200, json_data={"data": {"status": "FAILED"}})
+        if "/datasets/" in url:
+            return _Resp(200, json_data=[])
+        return _Resp(200, text=GUEST_SEARCH_HTML) if "seeMoreJobPostings" in url else _Resp(200, text=GUEST_DETAIL_HTML)
+
+    monkeypatch.setattr(li.requests, "post", finto_post)
+    monkeypatch.setattr(li.requests, "get", finto_get)
+
+    esito = li.run(apify_token="tok-123")
+
+    assert esito["sources"]["apify"]["annunci"] == 0
+    assert "FAILED" in esito["sources"]["apify"]["motivo"]
+    assert esito["sources"]["guest"]["annunci"] >= 1, "il fallback deve coprire il buco"
+    assert cattura

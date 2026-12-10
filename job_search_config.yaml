@@ -208,21 +208,54 @@ sources:
     rate_limit_delay: 3  # seconds between requests
   linkedin:
     # v3: niente Playwright, niente cookie. Apify (primario) + endpoint guest (fallback).
-    # Se APIFY_TOKEN manca o Apify risponde 402/403, si passa da soli al livello guest.
     enabled: true
     mode: auto               # auto | apify | guest
-    maxRowsPerUrl: 25        # per URL; 0 = tutti (sconsigliato: nessun tetto di spesa)
-    # Tetto di spesa della run (parametro di run, non input dell'actor).
-    # Costo misurato dai docs: $1,00 / 1.000 annunci => 8 URL × 25 = 200 annunci ≈ $0,20.
-    # Apify regala $5/mese: ~5.000 annunci, cioè ~25 run come questa.
-    maxTotalChargeUsd: 0.25
-    apify_timeout_seconds: 300
-    companyProfile: true     # incluso nel prezzo base: headcount, settore, sito, HQ
-    enrichCompany: false     # add-on a pagamento: aggiunge jobState/poster/timestamp esatti
     guest_max_jobs: 20       # tetto del fallback guest (con stop immediato su 429)
-    # Ricerche: SOLO remoto (f_WT=2) e ultime 24h (f_TPR=r86400).
-    # EU/EMEA per i ruoli IT, USA/Worldwide SOLO part-time (f_JT=P): un full-time
-    # US-only lo scarterebbe comunque il tetto orario, e sprecerebbe crediti.
+    # ── Livello Apify ────────────────────────────────────────────────────────────
+    # Si usano i FILTRI STRUTTURATI, non `startUrls`: verificato live il 2026-12-10 che
+    # in questa build dell'actor gli startUrls sono accettati ma non producono annunci
+    # (run SUCCEEDED in 6s, dataset vuoto), mentre titles×locations + filtri funziona.
+    apify:
+      companyProfile: true   # incluso nel prezzo base: headcount, settore, sito, HQ
+      enrichCompany: false   # add-on a pagamento: aggiunge jobState/poster/timestamp esatti
+      timeout_seconds: 300
+      # Tetto di spesa PER RUN (parametro di run, non input dell'actor).
+      # Costo: $1,00 / 1.000 annunci. Run 1: 4 titoli × 2 sedi × 12 = max 96 annunci;
+      # run 2: 2 × 2 × 10 = max 40. Totale max ~136 annunci ≈ $0,15 per giro.
+      # Apify regala $5/mese: ~30 giri, cioè un giro al giorno.
+      maxTotalChargeUsd: 0.20
+      # Codici enum dell'actor (letti dallo schema, non indovinati):
+      #   workTypes 1=on-site 2=remote 3=hybrid
+      #   contractTypes F=full-time P=part-time C=contract T=temp I=internship V=volunteer
+      #   publishedAt r86400=24h r604800=settimana r2592000=mese
+      searches:
+        - label: "EU/EMEA remoto"
+          titles:
+            - cybersecurity
+            - python developer
+            - IT support
+            - AI engineer
+          locations:
+            - European Union
+            - EMEA
+          rows: 12
+          workTypes: ["2"]
+          publishedAt: r86400
+        - label: "part-time worldwide"
+          # Target dichiarato: part-time. Le ricerche USA/Worldwide si limitano a P,
+          # così non si pagano annunci full-time che il tetto orario scarterebbe.
+          titles:
+            - cybersecurity
+            - IT support
+          locations:
+            - Worldwide
+            - United States
+          rows: 10
+          workTypes: ["2"]
+          contractTypes: ["P"]
+          publishedAt: r86400
+    # ── Livello guest (fallback gratuito) ────────────────────────────────────────
+    # URL come li vedi nel browser: il modulo li traduce nell'endpoint guest.
     search_urls:
       - label: "cybersecurity @ EU"
         url: "https://www.linkedin.com/jobs/search/?keywords=cybersecurity&location=European%20Union&f_WT=2&f_TPR=r86400"
