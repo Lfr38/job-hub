@@ -118,7 +118,7 @@ LinkedIN richiede cookie di autenticazione:
 1. Installa [Cookie-Editor](https://cookie-editor.com/) (estensione Chrome/Edge)
 2. Vai su linkedin.com (loggato)
 3. Apri Cookie-Editor → **Export** (formato JSON)
-4. Salva come `execution/linkedin_cookies.json`
+4. Salva come `secrets/linkedin_cookies.json` (cartella `secrets/`, esclusa da git)
 5. Rinnova ogni ~anno (o quando LinkedIn ti fa sloggiare)
 
 ### 4. AI Provider
@@ -184,8 +184,10 @@ job-hub/
 │   ├── heuristic_filter.py     # Filtro veloce
 │   ├── llm_evaluator.py        # Valutazione AI (Groq)
 │   ├── email_notifier.py       # Notifica email
-│   ├── config_loader.py        # Lettura config YAML
-│   └── linkedin_cookies.json   # ❌ Cookie LinkedIn (NON in git)
+│   └── config_loader.py        # Lettura config YAML
+├── secrets/                    # ❌ NON in git
+│   ├── linkedin_cookies.json   # Cookie LinkedIn
+│   └── credentials.json        # OAuth Google (Sheets)
 ├── directives/
 │   └── job_hunt_remotive.md
 ├── webui.py                # Web UI di consultazione
