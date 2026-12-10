@@ -223,9 +223,10 @@ sources:
     # le keyword in coda (python developer, prompt engineer, ai developer) non giravano mai
     max_total: 60
     max_jobs: 8            # annunci estratti per keyword/location
-    # Misurato in Fase 7: 14 keyword x 2 sedi = 28 iterazioni non finivano in 300s
-    # (ucciso a 310s con zero risultati utili). 600s copre il caso peggiore.
-    timeout_seconds: 600
+    # Misurato in Fase 7: 14 keyword x 2 sedi = 28 iterazioni, ~40s ciascuna (2 pagine)
+    # => ~19 minuti. Con 300s LinkedIn veniva uccisa a metà e, non salvando nulla prima
+    # della fine, 17 minuti di scraping producevano 0 righe in DB.
+    timeout_seconds: 1200
     # Filtri nativi LinkedIn (applicati nell'URL di ricerca)
     filters:
       remote_only: false        # f_WT=2  solo annunci remoti
