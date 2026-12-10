@@ -4,10 +4,46 @@ import yaml
 import logging
 from typing import Dict, Any
 
+from dotenv import dotenv_values
+
 logger = logging.getLogger(__name__)
 
 _CONFIG: Dict[str, Any] = None
 _CONFIG_PATH = os.path.join(os.path.dirname(__file__), "..", "job_search_config.yaml")
+
+# Segreti: il `.env` del progetto ha la precedenza, l'ambiente condiviso di Hermes fa da
+# base comune. Gmail (`EMAIL_ADDRESS`/`EMAIL_PASSWORD`) vive solo nell'ambiente condiviso,
+# così la stessa credenziale serve a questo e agli altri progetti invece di essere copiata.
+_SHARED_ENV_PATH = os.path.join(
+    os.path.expandvars(os.environ.get("HERMES_HOME") or "~/.hermes"), ".env"
+)
+_PROJECT_ENV_PATH = os.path.join(os.path.dirname(__file__), "..", ".env")
+
+
+def read_env_file(path: str) -> Dict[str, str]:
+    """Legge un `.env` in un dizionario senza toccare `os.environ`. `{}` se manca."""
+    if not path or not os.path.exists(path):
+        return {}
+    try:
+        return {k: v for k, v in (dotenv_values(path) or {}).items() if v is not None}
+    except OSError as e:                      # permessi/encoding: non fermare la pipeline
+        logger.warning(f"Impossibile leggere {path}: {e}")
+        return {}
+
+
+def load_shared_env() -> None:
+    """
+    Porta i segreti nel processo: prima il `.env` del progetto, poi l'ambiente condiviso di
+    Hermes come riempimento. Precedenza: `os.environ` (mai sovrascritto) > progetto >
+    condiviso — il segreto specifico batte quello generico.
+
+    Sostituisce `load_dotenv()`, che guardava un file solo: le credenziali comuni ai
+    progetti (SMTP) stanno in `~/.hermes/.env` e senza questo passaggio la pipeline le
+    perdeva in silenzio — `EMAIL_PASSWORD` assente significa nessuna email, senza errore.
+    """
+    for path in (_PROJECT_ENV_PATH, _SHARED_ENV_PATH):
+        for name, value in read_env_file(path).items():
+            os.environ.setdefault(name, value)
 
 
 def load_config() -> Dict[str, Any]:
