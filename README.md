@@ -127,7 +127,7 @@ LinkedIN richiede cookie di autenticazione:
 
 | Fornitore | API key | Modello | Vantaggi |
 |---|---|---|---|
-| **Groq** | `GROQ_API_KEY` | llama-3.1-8b-instant | 🆓 Gratuito, velocissimo (fino a 6-7 job/minuto) |
+| **Groq** | `GROQ_API_KEY` | openai/gpt-oss-20b | 🆓 Gratuito, velocissimo (fino a 6-7 job/minuto) |
 | Google Gemini | `GOOGLE_API_KEY` | gemini-2.0-flash | 🆓 60 chiamate/minuto, ottimo per test |
 | DeepSeek | `DEEPSEEK_API_KEY` | deepseek-chat | 💰 Economico, buona qualità |
 | OpenAI | `OPENAI_API_KEY` | gpt-4o-mini | 💰 Più costoso, massima qualità |
