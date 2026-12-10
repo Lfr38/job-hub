@@ -101,6 +101,20 @@ def _status_of(path, system_id="seed_1"):
     return row["status"] if row else None
 
 
+def _decoded_body(raw_message):
+    """Testo leggibile dell'email: il corpo HTML viaggia in base64."""
+    from email import message_from_string
+
+    parts = []
+    for part in message_from_string(raw_message).walk():
+        if part.get_content_maintype() == "multipart":
+            continue
+        payload = part.get_payload(decode=True)
+        if payload:
+            parts.append(payload.decode(part.get_content_charset() or "utf-8", errors="replace"))
+    return "\n".join(parts)
+
+
 # ── 1. La finestra di 8 ore non deve far perdere i job vecchi ──
 
 def test_job_vecchio_viene_notificato(db_path, smtp):
@@ -112,7 +126,7 @@ def test_job_vecchio_viene_notificato(db_path, smtp):
         "un ai_pass valutato in ritardo non deve essere perso: "
         "la finestra LOOKBACK_HOURS=8 va sostituita con notified_at IS NULL"
     )
-    assert "Junior SOC Analyst" in smtp.sent[0]["msg"]
+    assert "Junior SOC Analyst" in _decoded_body(smtp.sent[0]["msg"])
 
 
 def test_job_gia_notificato_non_viene_rinviato(db_path, smtp):

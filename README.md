@@ -204,8 +204,13 @@ I job vengono salvati in SQLite (`.tmp/jobs.db`). Stati possibili:
 - `new` — appena inserito
 - `filtered_pass` — ha superato il filtro euristico
 - `filtered_reject` — scartato dal filtro
-- `ai_pass` — valutato positivamente dall'AI
+- `ai_pass` — valutato positivamente dall'AI (≥ `scoring.llm_pass_threshold`)
 - `ai_reject` — scartato dall'AI
+- `notified` — notificato via email (`notified_at` valorizzato, mai rinviato)
+- `applied` / `dismissed` / `hidden` — azioni manuali dalla dashboard
+
+La notifica non usa più una finestra temporale: manda tutti gli `ai_pass` con
+`notified_at IS NULL`, così un annuncio valutato in ritardo non va perso.
 
 Per statistiche rapide:
 ```bash

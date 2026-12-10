@@ -240,6 +240,7 @@ body{
 
   <!-- Bulk actions -->
   <div class="bulk-actions">
+    <button class="bulk-btn" onclick="hideAll('notified')">🗑️ Hide all Notified</button>
     <button class="bulk-btn" onclick="hideAll('ai_reject')">🗑️ Hide all AI Rejected</button>
     <button class="bulk-btn" onclick="hideAll('filtered_reject')">🗑️ Hide all Blocked</button>
     <button class="bulk-btn" onclick="hideAll('dismissed')">🗑️ Hide all Dismissed</button>
@@ -463,6 +464,7 @@ STATUS_LABELS = {
     "ai_reject": "❌ Reject",
     "filtered_pass": "⏳ Pending AI",
     "filtered_reject": "🚫 Blocked",
+    "notified": "📨 Notified",
     "reported": "📋 Reported",
     "applied": "📩 Applied",
     "dismissed": "✕ Dismissed",
@@ -472,7 +474,8 @@ STATUS_LABELS = {
 
 BADGE_CLASSES = {
     "ai_pass": "pass", "ai_reject": "reject", "filtered_pass": "new",
-    "filtered_reject": "reject", "reported": "reported", "applied": "applied",
+    "filtered_reject": "reject", "notified": "reported", "reported": "reported",
+    "applied": "applied",
     "dismissed": "reject", "new": "new", "hidden": "hidden",
 }
 
@@ -487,6 +490,7 @@ def get_stats():
     items = [
         {"label": "Total", "count": sum(stats.values()), "class": "total", "key": ""},
         {"label": "Passed", "count": stats.get("ai_pass", 0), "class": "green", "key": "ai_pass"},
+        {"label": "Notified", "count": stats.get("notified", 0), "class": "purple", "key": "notified"},
         {"label": "Pending AI", "count": stats.get("filtered_pass", 0), "class": "yellow", "key": "filtered_pass"},
         {"label": "AI Reject", "count": stats.get("ai_reject", 0), "class": "red", "key": "ai_reject"},
         {"label": "Blocked", "count": stats.get("filtered_reject", 0), "class": "red", "key": "filtered_reject"},
@@ -499,6 +503,7 @@ def get_filter_links(current_status, search_query, stats):
     filters = [
         {"label": "All", "key": "", "url": url_for('dashboard')},
         {"label": "AI Pass", "key": "ai_pass", "url": url_for('dashboard', status='ai_pass')},
+        {"label": "Notified", "key": "notified", "url": url_for('dashboard', status='notified')},
         {"label": "Pending AI", "key": "filtered_pass", "url": url_for('dashboard', status='filtered_pass')},
         {"label": "AI Reject", "key": "ai_reject", "url": url_for('dashboard', status='ai_reject')},
         {"label": "Blocked", "key": "filtered_reject", "url": url_for('dashboard', status='filtered_reject')},

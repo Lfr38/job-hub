@@ -11,6 +11,13 @@ ai:
   # claude: ANTHROPIC_API_KEY
   # openai: OPENAI_API_KEY
 
+# Notifiche email — era tutto hardcoded in email_notifier.py (e l'URL della dashboard
+# duplicato in due file). La password SMTP resta in .env: EMAIL_PASSWORD
+notifications:
+  email_from: your.email@gmail.com
+  email_to: your.address@example.com
+  dashboard_url: "http://localhost:8080"
+
 search:
   # Ruoli che cerchiamo (match sul titolo dell'annuncio)
   target_roles:
