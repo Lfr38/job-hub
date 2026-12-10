@@ -211,6 +211,8 @@ sources:
     # refactor v2 — 30 si esauriva nelle prime 4-5 iterazioni su 28 (14 keyword x 2 sedi):
     # le keyword in coda (python developer, prompt engineer, ai developer) non giravano mai
     max_total: 60
+    max_jobs: 8            # annunci estratti per keyword/location
+    timeout_seconds: 300   # l'orchestratore uccide il sottoprocesso oltre questo tempo
     # Filtri nativi LinkedIn (applicati nell'URL di ricerca)
     filters:
       remote_only: false        # f_WT=2  solo annunci remoti
@@ -266,17 +268,6 @@ sources:
       - prompt engineer
       - AI engineer
     method: firecrawl  # Usa Firecrawl /scrape per bypassare DataDome
-  adecco:
-    enabled: false  # Richiede Firecrawl (SPA con caricamento JS)
-    location: Brescia
-    search_queries:
-      - python
-      - cybersecurity
-      - informatica
-      - sicurezza
-      - help desk
-      - sistemista
-    method: firecrawl
   randstad:
     enabled: true  # Firecrawl
     # description = metadati della lista (titolo/contratto/sede), non il testo dell'annuncio

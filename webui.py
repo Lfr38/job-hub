@@ -690,9 +690,11 @@ def run_ai_web():
     global _RUNNING_PROCESS
     if _RUNNING_PROCESS["pid"]:
         return redirect(url_for('dashboard'))
+    # Un solo orchestratore: la dashboard non tiene più una propria copia della
+    # sequenza di import/fasi.
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'run_pipeline.py')
     proc = subprocess.Popen(
-        [sys.executable, "-c",
-         "import sys; sys.path.insert(0, 'execution'); from llm_evaluator import run_evaluation; run_evaluation()"],
+        [sys.executable, script, "--only", "ai"],
         cwd=os.path.dirname(os.path.abspath(__file__)),
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
     )

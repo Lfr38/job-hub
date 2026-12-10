@@ -1,24 +1,32 @@
 # 🤖 Job Hub — Pipeline di ricerca lavoro automatizzata
 
-> Cerca, filtra e valuta offerte di lavoro su LinkedIn, Remotive e Arbeitnow
+> Cerca, filtra e valuta offerte di lavoro su 9 fonti (LinkedIn, Remotive, RemoteOK,
+> We Work Remotely, Himalayas, Arbeitnow, Wellfound, Randstad, Manpower)
 > con AI, e ricevi via email solo quelle che fanno per te.
 
 ---
 
 ## Come funziona
 
-La pipeline esegue 6 step automatici:
+Quattro fasi, un solo orchestratore (`run_pipeline.py`):
 
 ```
-LinkedIn ──┐
-Remotive ──┤──> Filtro euristico ──> AI evaluation ──> Email
-Arbeitnow ─┘      (scrematura veloce)    (Groq LLM)       (solo top match)
+INGESTION (9 fonti)  ──>  FILTRO EURISTICO  ──>  AI EVALUATION  ──>  EMAIL
++ gate deterministici      soglia dal config      Groq, 1 worker      solo ai_pass
+(geo, fuso, scadenza)     keyword/remote/PT                            mai notificati
 ```
 
-1. **Scraping**: raccoglie annunci da LinkedIn (con autenticazione), Remotive API e Arbeitnow API
-2. **Filtro euristico**: assegna un punteggio basato su titolo, keyword, remote, part-time, zona Brescia
-3. **AI evaluation**: i migliori candidati vengono valutati da Groq (Llama 3.1 8B) con analisi semantica
-4. **Notifica email**: invia i risultati migliori a `simone.ronchi01@outlook.com`
+1. **Ingestion** — ogni fonte ha il suo script in `execution/` e resta isolata: se una
+   fallisce, le altre girano. Prima di salvare, i **gate deterministici** (`execution/gates.py`)
+   scartano gli annunci non valutabili: descrizione vuota, annuncio scaduto, residenza
+   obbligatoria fuori UE, fusi orari incompatibili, vincoli di lingua nel testo.
+2. **Filtro euristico** — punteggio su titolo, keyword, remote, part-time, zona Brescia.
+   Sotto `scoring.heuristic_pass_threshold` l'annuncio non arriva all'AI.
+3. **AI evaluation** — Groq classifica prima l'orario di lavoro (part-time/async,
+   compatibile con 05:00-14:00 CET, standard, gig) e poi dà un punteggio 0-100 con tetto.
+   Sopra `scoring.llm_pass_threshold` diventa `ai_pass`.
+4. **Notifica email** — manda gli `ai_pass` mai notificati (`notified_at IS NULL`) e li
+   marca `notified`: nessun annuncio valutato in ritardo va perso.
 
 ---
 
@@ -225,6 +233,27 @@ conn.close()
 
 ---
 
+## ▶️ Come si esegue
+
+Un solo orchestratore, che legge `sources.*.enabled` dal YAML:
+
+```bash
+python run_pipeline.py                  # pipeline completa
+python run_pipeline.py --only ingest    # solo ingestion
+python run_pipeline.py --only filter    # solo filtro euristico
+python run_pipeline.py --only ai        # solo valutazione AI (backlog)
+./scripts/run_full_pipeline.sh          # wrapper del cron: venv + .env + run_pipeline.py
+
+# Calibrazione del filtro sul DB archivio (read-only)
+python scripts/dry_run_calibration.py
+```
+
+L'exit code è `1` se una fase è fallita, così il cron non resta silenzioso.
+I pulsanti della dashboard lanciano lo stesso script: non esistono più versioni
+parallele della pipeline.
+
+---
+
 ## 🤝 Fork personale o clone
 
 Se qualcuno fork/clona questo repo:
@@ -240,7 +269,7 @@ Se qualcuno fork/clona questo repo:
 
 ## 🧠 Note tecniche
 
-- **Timeout LinkedIn**: Playwright con 8 keyword × 1-2 location può richiedere 2-4 minuti. Lo script ha `timeout 300` esplicito.
-- **Rate limit Groq**: 6000 TPM. La pipeline ha pacing automatico di ~15s tra richieste + retry con backoff (5, 10, 20, 40, 80s) su errore 429.
+- **Timeout LinkedIn**: Playwright con 14 keyword × 2 location può richiedere minuti. L'orchestratore lo lancia come sottoprocesso con `sources.linkedin.timeout_seconds` (default 300) e, se scade, prosegue senza.
+- **Rate limit Groq**: 6000 TPM. La concorrenza è 1 worker su Groq (`get_max_workers()`), 4 sugli altri provider: il vecchio "pacing" calcolava un'attesa e non la applicava mai, quindi è stato rimosso invece di essere finto.
 - **Browser restart**: dopo 5 iterazioni keyword×location, il browser Playwright viene riavviato per evitare memory leak.
 - **Anti signup**: se LinkedIn restituisce la pagina "Iscriviti a LinkedIn" invece dei risultati, lo scraper salta la keyword.
