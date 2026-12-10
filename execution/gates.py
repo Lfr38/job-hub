@@ -91,19 +91,26 @@ def _expired(expiry_epoch: Any, now: Optional[float] = None) -> Optional[str]:
     return None
 
 
-def _location_excluded(restrictions, config: Dict[str, Any]) -> Optional[str]:
+def _location_excluded(restrictions, location, config: Dict[str, Any]) -> Optional[str]:
     """
     `locationRestrictions` è la lista dei paesi in cui l'azienda assume.
     Vuota = nessun vincolo. Se c'è ma non include Italia/Europa/worldwide, l'annuncio
     è riservato altrove (tipicamente US-only, il rumore più frequente).
+
+    Alcune fonti (RemoteOK) non hanno il campo e mettono il vincolo nel testo della
+    location ("US Only", "UK Only"): in quel caso vale come restrizione.
     """
-    if not restrictions:
+    candidates = list(restrictions or [])
+    if not candidates and location and "only" in str(location).lower():
+        candidates = [str(location)]
+    if not candidates:
         return None
+
     allowlist = config.get("search", {}).get("location_allowlist", DEFAULT_LOCATION_ALLOWLIST)
-    haystack = " ".join(str(item) for item in restrictions).lower()
+    haystack = " ".join(str(item) for item in candidates).lower()
     if any(token in haystack for token in allowlist):
         return None
-    return f"residenza richiesta fuori UE: {', '.join(str(x) for x in restrictions)[:80]}"
+    return f"residenza richiesta fuori UE: {', '.join(str(x) for x in candidates)[:80]}"
 
 
 def _timezone_excluded(restrictions, config: Dict[str, Any]) -> Optional[str]:
@@ -172,7 +179,7 @@ def evaluate_job_gates(job: Dict[str, Any], config: Dict[str, Any]) -> Tuple[boo
     for check in (
         lambda: _description_too_short(description, config),
         lambda: _expired(job.get("expiry_epoch")),
-        lambda: _location_excluded(job.get("location_restrictions"), config),
+        lambda: _location_excluded(job.get("location_restrictions"), job.get("location"), config),
         lambda: _timezone_excluded(job.get("timezone_restrictions"), config),
         lambda: _text_excluded(text, config),
     ):

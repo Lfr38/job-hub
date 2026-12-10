@@ -115,14 +115,17 @@ def test_soglia_ai_da_config_sotto_soglia(monkeypatch):
 # ── Troncamento della descrizione (i vincoli di fuso/residenza stanno in fondo) ──
 
 def test_descrizione_troncata_a_3800_caratteri():
-    desc = ("A" * 3900) + "MARKER_IN_FONDO_DELL_ANNUNCIO"
+    # Il marker sta a 3000 caratteri: oltre i 1200 che il codice attuale legge,
+    # dentro il limite di 3800 che deve leggere dopo la Fase 4.
+    desc = ("A" * 3000) + "MARKER_IN_FONDO_DELL_ANNUNCIO" + ("B" * 2000)
     prompt = le.build_evaluation_prompt(_job(description=desc))
 
     assert "MARKER_IN_FONDO_DELL_ANNUNCIO" in prompt, (
         "il testo oltre i 1200 caratteri deve essere valutato: i vincoli di orario "
         "e residenza sono quasi sempre nella seconda metà dell'annuncio"
     )
-    assert prompt.count("A") <= 3800, "la descrizione va troncata a 3800 caratteri"
+    assert prompt.count("B") > 0, "la coda entro i 3800 caratteri va inclusa"
+    assert prompt.count("B") < 2000, "la descrizione va comunque troncata a 3800 caratteri"
 
 
 # ── Concorrenza (oggi 4 worker su un tier Groq da 6000 TPM) ──
