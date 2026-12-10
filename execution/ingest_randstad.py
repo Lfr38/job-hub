@@ -3,47 +3,24 @@
 Randstad Italy Job Scraper — via Firecrawl API.
 URL: https://www.randstad.it/offerte-lavoro/re-lombardia/ci-brescia/
 """
-import sys, os, json, re, hashlib, logging, time, urllib.request, urllib.error
+import sys, os, json, re, hashlib, logging, time
 from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(__file__))
 from config_loader import load_config
+from firecrawl_client import load_api_key, scrape_markdown
+from gates import config_for_source, evaluate_job_gates
 import db_client
 
 logger = logging.getLogger("Randstad")
-FIRECRAWL_API = "https://api.firecrawl.dev/v2/scrape"
 
 BASE_URL = "https://www.randstad.it/offerte-lavoro/re-lombardia/ci-brescia/"
 REQUEST_DELAY = 3
-
-
-def _load_key():
-    k = os.environ.get("FIRECRAWL_API_KEY", "").strip()
-    if k:
-        return k
-    for p in [os.path.join(os.path.dirname(__file__), "..", ".env"),
-              os.path.expanduser("~/.hermes/.env")]:
-        if not os.path.exists(p):
-            continue
-        with open(p) as f:
-            for line in f:
-                s = line.strip()
-                if "FIRECRAWL" in s and "=" in s and not s.startswith("#"):
-                    return s.split("=", 1)[1].strip().strip('"').strip("'")
-    return ""
+RANDSTAD_WAIT_MS = 12000
 
 
 def _scrape(url, key):
-    payload = json.dumps({"url": url, "formats": ["markdown"], "waitFor": 12000}).encode()
-    req = urllib.request.Request(FIRECRAWL_API, data=payload,
-        headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=90) as r:
-            data = json.loads(r.read())
-            return data["data"]["markdown"] if data.get("success") else ""
-    except Exception as e:
-        logger.warning("Error: %s", e)
-        return ""
+    return scrape_markdown(url, key, wait_ms=RANDSTAD_WAIT_MS)
 
 
 def _parse_jobs(md):
@@ -109,12 +86,13 @@ def _parse_jobs(md):
 def run():
     logger.info("🏢 Randstad Scraper (Firecrawl)")
 
-    key = _load_key()
+    key = load_api_key()
     if not key:
         logger.error("FIRECRAWL_API_KEY not found!")
         return
 
     config = load_config()
+    gate_config = config_for_source(config, "randstad")
     rs_config = config.get("sources", {}).get("randstad", {})
     urls = rs_config.get("urls", [BASE_URL])
 
@@ -140,10 +118,22 @@ def run():
 
     db_client.initialize_db()
     inserted = 0
+    discarded = {}
     for j in unique:
         sid = hashlib.md5(j["source_id"].encode()).hexdigest()
         if db_client.is_job_processed(sid):
             continue
+
+        ok, reason = evaluate_job_gates({
+            "title": j["title"],
+            "description": j["description"],
+            "location": j["location"],
+        }, gate_config)
+        if not ok:
+            key_reason = reason.split("(")[0].split(":")[0].strip()
+            discarded[key_reason] = discarded.get(key_reason, 0) + 1
+            continue
+
         db_client.save_job({
             "system_id": sid, "source": "randstad", "source_id": j["source_id"],
             "title": j["title"], "company": j["company"], "url": j["url"],
@@ -158,6 +148,9 @@ def run():
         inserted += 1
 
     logger.info("   💾 DB: %d nuovi inseriti", inserted)
+    if discarded:
+        elenco = ", ".join(f"{k}={v}" for k, v in sorted(discarded.items()))
+        logger.info("   ⛔ scartati dai gate: %d (%s)", sum(discarded.values()), elenco)
 
 
 if __name__ == "__main__":

@@ -23,6 +23,7 @@ except ImportError:
 
 sys.path.insert(0, os.path.dirname(__file__))
 from config_loader import load_config
+from gates import evaluate_job_gates
 import db_client
 
 logger = logging.getLogger("WWR")
@@ -106,7 +107,7 @@ def _detect_part_time(text: str) -> bool:
     pt_keywords = [
         "part-time", "part time", "parttime",
         "mezza giornata", "20 hour", "25 hour",
-        "30 hour", "4-hour", "half day", "part-time",
+        "30 hour", "4-hour", "half day",
     ]
     lower = text.lower()
     return any(kw in lower for kw in pt_keywords)
@@ -206,15 +207,33 @@ def run():
     # Save to DB
     db_client.initialize_db()
     inserted = 0
+    discarded = {}
 
     for j in all_jobs:
         system_id = hashlib.md5(f"wwr_{j['guid']}".encode()).hexdigest()
         if db_client.is_job_processed(system_id):
             continue
 
-        is_part_time = _detect_part_time(j["description_clean"])
+        is_part_time = _detect_part_time(f"{j['position']} {j['description_clean']}")
         # All WWR jobs are remote
         is_remote = True
+
+        # Il campo region è spesso "USA Only" / "Europe Only": quando contiene "only"
+        # è un vincolo geografico vero e va passato ai gate.
+        region = j.get("region", "") or ""
+        restrictions = [region] if "only" in region.lower() else []
+
+        ok, reason = evaluate_job_gates({
+            "title": j["position"],
+            "description": j["description_clean"],
+            "location": region,
+            "location_restrictions": restrictions,
+        }, config)
+        if not ok:
+            key = reason.split("(")[0].split(":")[0].strip()
+            discarded[key] = discarded.get(key, 0) + 1
+            logger.debug(f"   ⛔ {j['position'][:45]}: {reason}")
+            continue
 
         source_raw = json.dumps({
             "feed": j.get("_feed", ""),
@@ -244,6 +263,9 @@ def run():
         inserted += 1
 
     logger.info(f"   💾 DB: {inserted} nuovi inseriti")
+    if discarded:
+        elenco = ", ".join(f"{k}={v}" for k, v in sorted(discarded.items()))
+        logger.info(f"   ⛔ scartati dai gate: {sum(discarded.values())} ({elenco})")
 
 
 if __name__ == "__main__":

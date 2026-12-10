@@ -27,6 +27,8 @@ class JobData(TypedDict, total=False):
     job_type: Optional[str]           # full-time, part-time, contract, etc.
     is_remote: bool
     is_part_time: bool
+    candidate_url: Optional[str]
+    source_raw: Optional[str]
 
 
 DB_PATH = os.path.join(os.path.dirname(__file__), "..", ".tmp", "jobs.db")

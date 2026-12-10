@@ -2,19 +2,29 @@ import urllib.request
 import urllib.error
 import json
 import logging
+import re
 from datetime import datetime
 from typing import List, Dict, Any
 from db_client import initialize_db, is_job_processed, save_job, JobData
+from config_loader import get_config
+from gates import evaluate_job_gates
 
 logger = logging.getLogger(__name__)
 
-REMOTIVE_API_URL = "https://remotive.com/api/remote-jobs?category=software-dev"
+REMOTIVE_API_URL = "https://remotive.com/api/remote-jobs"
 
 
-def fetch_jobs() -> List[Dict[str, Any]]:
-    """Fetches jobs from the Remotive API."""
-    logger.info(f"Fetching jobs from {REMOTIVE_API_URL}")
-    req = urllib.request.Request(REMOTIVE_API_URL, headers={'User-Agent': 'Mozilla/5.0'})
+def _clean_html(html_text: str) -> str:
+    """Remotive restituisce la descrizione in HTML: nel DB deve entrare testo."""
+    text = re.sub(r"<[^>]+>", " ", html_text or "")
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def fetch_jobs(category: str = "software-dev") -> List[Dict[str, Any]]:
+    """Fetches jobs from the Remotive API for a single category."""
+    url = f"{REMOTIVE_API_URL}?category={category}"
+    logger.info(f"Fetching jobs from {url}")
+    req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
 
     try:
         with urllib.request.urlopen(req) as response:
@@ -34,8 +44,10 @@ def fetch_jobs() -> List[Dict[str, Any]]:
 
 def process_jobs(jobs: List[Dict[str, Any]]) -> int:
     """Processes jobs, checking the database for duplicates before saving."""
+    config = get_config()
     new_jobs_count = 0
     skipped_jobs_count = 0
+    discarded = {}
 
     for job in jobs:
         source_id = str(job.get("id"))
@@ -51,7 +63,7 @@ def process_jobs(jobs: List[Dict[str, Any]]) -> int:
         location_raw = job.get("candidate_required_location", "")
         job_type_raw = job.get("job_type", "")
         title = job.get("title", "")
-        description = job.get("description", "")
+        description = _clean_html(job.get("description", ""))
 
         # Parse salary range from string like "$80K - $120K", "$50/hr", etc.
         salary_min, salary_max, currency = parse_salary(salary_raw)
@@ -59,6 +71,19 @@ def process_jobs(jobs: List[Dict[str, Any]]) -> int:
         # Detect remote/part-time from available fields + description
         is_remote = is_remote_job(location_raw, title, description)
         is_part_time = is_part_time_job(job_type_raw, title, description)
+
+        # ── Gate deterministici: "candidate_required_location" è un vincolo vero ──
+        ok, reason = evaluate_job_gates({
+            "title": title,
+            "description": description,
+            "location": location_raw,
+            "location_restrictions": [location_raw] if location_raw else [],
+        }, config)
+        if not ok:
+            key = reason.split("(")[0].split(":")[0].strip()
+            discarded[key] = discarded.get(key, 0) + 1
+            logger.debug(f"   ⛔ {title[:45]}: {reason}")
+            continue
 
         job_data: JobData = {
             "system_id": system_id,
@@ -84,7 +109,13 @@ def process_jobs(jobs: List[Dict[str, Any]]) -> int:
         save_job(job_data)
         new_jobs_count += 1
 
-    logger.info(f"Ingestion complete. Added {new_jobs_count} new jobs. Skipped {skipped_jobs_count} existing jobs.")
+    logger.info(
+        f"Ingestion complete. Added {new_jobs_count} new jobs. "
+        f"Skipped {skipped_jobs_count} existing jobs."
+    )
+    if discarded:
+        elenco = ", ".join(f"{k}={v}" for k, v in sorted(discarded.items()))
+        logger.info(f"   ⛔ scartati dai gate: {sum(discarded.values())} ({elenco})")
     return new_jobs_count
 
 
@@ -154,11 +185,20 @@ def run() -> None:
     """Main execution block"""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
     logger.info("Starting Remotive ingestion...")
+
+    config = get_config()
+    remotive_cfg = config.get("sources", {}).get("remotive", {})
+    category = remotive_cfg.get("category", "software-dev")
+
+    # ATTENZIONE: l'API pubblica di Remotive IGNORA il parametro `category`
+    # (verificato il 2026-12-10: software-dev, devops-sysadmin, customer-support e qa
+    # restituiscono gli stessi 14 annunci). Resta un solo fetch, senza loop: sarebbe
+    # lo stesso payload ripetuto 4 volte.
     initialize_db()
-    jobs = fetch_jobs()
+    jobs = fetch_jobs(category)
 
     if jobs:
-        logger.info(f"Fetched {len(jobs)} total jobs from currently active feed.")
+        logger.info(f"Fetched {len(jobs)} jobs (il filtro per categoria non è supportato).")
         process_jobs(jobs)
     else:
         logger.warning("No jobs fetched or feed failed.")
