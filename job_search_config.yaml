@@ -180,3 +180,47 @@ sources:
       - devops
       - security
       - generative-ai
+  wwr:
+    enabled: true
+    # Attribution required: link back to We Work Remotely (https://weworkremotely.com)
+    feeds:
+      - "https://weworkremotely.com/categories/remote-programming-jobs.rss"
+      - "https://weworkremotely.com/categories/remote-devops-sysadmin-jobs.rss"
+      - "https://weworkremotely.com/categories/remote-customer-support-jobs.rss"
+  himalayas:
+    enabled: true
+    max_pages: 10
+    page_size: 20
+  wellfound:
+    enabled: true  # Firecrawl
+    search_queries:
+      - cybersecurity
+      - python developer
+      - security engineer
+      - IT support
+      - prompt engineer
+      - AI engineer
+    method: firecrawl  # Usa Firecrawl /scrape per bypassare DataDome
+  adecco:
+    enabled: false  # Richiede Firecrawl (SPA con caricamento JS)
+    location: Brescia
+    search_queries:
+      - python
+      - cybersecurity
+      - informatica
+      - sicurezza
+      - help desk
+      - sistemista
+    method: firecrawl
+  randstad:
+    enabled: true  # Firecrawl
+    location: Brescia
+    urls:
+      - "https://www.randstad.it/offerte-lavoro/re-lombardia/ci-brescia/"
+    method: firecrawl
+  manpower:
+    enabled: true  # Firecrawl
+    location: Brescia
+    urls:
+      - "https://www.manpower.it/it/trova-lavoro/citta/brescia"
+    method: firecrawl

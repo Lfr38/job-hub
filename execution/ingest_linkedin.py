@@ -29,7 +29,7 @@ except ImportError:
 
 logger = logging.getLogger("LinkedInScraper")
 
-COOKIES_FILE = os.path.join(os.path.dirname(__file__), "linkedin_cookies.json")
+COOKIES_FILE = str(Path(__file__).resolve().parent.parent / "secrets" / "linkedin_cookies.json")
 
 _CONFIG = None  # lazy-loaded
 
