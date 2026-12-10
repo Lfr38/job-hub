@@ -218,7 +218,7 @@ def extract_job_from_page(page, url):
 
 
 def scrape_linkedin(cookies, keywords=None, locations=None, max_pages=1, 
-                    max_jobs=8, max_total=30, dry_run=False):
+                    max_jobs=8, max_total=30, dry_run=False, on_batch=None):
     """Main scraper with authentication."""
     if keywords is None:
         keywords = _keywords_from_config()
@@ -326,6 +326,7 @@ def scrape_linkedin(cookies, keywords=None, locations=None, max_pages=1,
             # Estrai dettagli dai primi N job (rispetta il limite totale)
             remaining = max_total - total_new
             to_extract = new_urls[:min(max_jobs, remaining)]
+            batch_start = len(all_jobs)
             for idx, job_url in enumerate(to_extract):
                 try:
                     data = extract_job_from_page(page, job_url)
@@ -384,7 +385,17 @@ def scrape_linkedin(cookies, keywords=None, locations=None, max_pages=1,
                 
                 if (idx + 1) % 5 == 0:
                     logger.info(f"   ... {idx+1}/{len(to_extract)}")
-            
+
+            # Persistenza incrementale: prima si salvava solo alla fine, quindi un
+            # timeout (o un crash del browser) buttava via tutto il lavoro — misurato:
+            # 17 minuti di scraping, 0 righe in DB. Così ogni keyword×sede salva subito.
+            batch = all_jobs[batch_start:]
+            if on_batch is not None and batch:
+                try:
+                    on_batch(batch)
+                except Exception as e:                      # noqa: BLE001
+                    logger.warning(f"   ⚠️ Salvataggio incrementale fallito: {e}")
+
             time.sleep(0.3)
     
     # Chiudi browser finale
@@ -491,17 +502,24 @@ def main():
         return
     
     logger.info("🍪 Cookie LinkedIn caricati ✅")
-    
+
+    counters = {"saved": 0}
+
+    def _persist(batch):
+        counters["saved"] += save_to_db(batch)
+
     jobs = scrape_linkedin(
         cookies=cookies, keywords=keywords, locations=locations,
         max_pages=_get_max_pages(),
         max_jobs=args.max_jobs, max_total=args.max_total or _get_max_total(),
-        dry_run=args.dry_run
+        dry_run=args.dry_run,
+        on_batch=None if args.dry_run else _persist,
     )
-    
+
     if not args.dry_run and jobs:
-        total = save_to_db(jobs)
-        logger.info(f"\n✅ Completato: {total} nuovi job salvati su {len(jobs)} estratti")
+        # Il salvataggio è già avvenuto per batch: qui si riporta il totale effettivo
+        # (dedup incluso), non si risalva.
+        logger.info(f"\n✅ Completato: {counters['saved']} nuovi job salvati su {len(jobs)} estratti")
     
     # Highlights Brescia
     brescia = [j for j in jobs if 'brescia' in j.get('location', '').lower() or 
