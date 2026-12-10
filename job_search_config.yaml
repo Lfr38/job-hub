@@ -187,6 +187,8 @@ scoring:
 sources:
   remotive:
     enabled: true
+    # L'API pubblica IGNORA `category` (verificato 2026-12-10: ogni categoria
+    # restituisce gli stessi 14 annunci). La chiave resta come documentazione.
     category: software-dev
     api_url: "https://remotive.com/api/remote-jobs"
   arbeitnow:
@@ -199,6 +201,14 @@ sources:
   linkedin:
     enabled: true
     max_pages: 2          # Pages per keyword (max ~60 jobs per page)
+    # refactor v2 — 30 si esauriva nelle prime 4-5 iterazioni su 28 (14 keyword x 2 sedi):
+    # le keyword in coda (python developer, prompt engineer, ai developer) non giravano mai
+    max_total: 60
+    # Filtri nativi LinkedIn (applicati nell'URL di ricerca)
+    filters:
+      remote_only: false        # f_WT=2  solo annunci remoti
+      published_within: r604800 # f_TPR  r86400 = 24h, r604800 = ultima settimana
+      part_time: false          # f_JT=P  solo part-time
     keywords:
       - cybersecurity
       - sicurezza informatica
@@ -239,6 +249,8 @@ sources:
     page_size: 20
   wellfound:
     enabled: true  # Firecrawl
+    # description = metadati della lista (titolo/sede/salario), non il testo dell'annuncio
+    min_description_chars: 0
     search_queries:
       - cybersecurity
       - python developer
@@ -260,12 +272,16 @@ sources:
     method: firecrawl
   randstad:
     enabled: true  # Firecrawl
+    # description = metadati della lista (titolo/contratto/sede), non il testo dell'annuncio
+    min_description_chars: 0
     location: Brescia
     urls:
       - "https://www.randstad.it/offerte-lavoro/re-lombardia/ci-brescia/"
     method: firecrawl
   manpower:
     enabled: true  # Firecrawl
+    # description = metadati della lista (titolo/contratto/sede), non il testo dell'annuncio
+    min_description_chars: 0
     location: Brescia
     urls:
       - "https://www.manpower.it/it/trova-lavoro/citta/brescia"

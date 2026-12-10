@@ -19,6 +19,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from config_loader import load_config
+from gates import evaluate_job_gates
 import db_client
 
 try:
@@ -64,6 +65,38 @@ def _get_max_pages():
     if _CONFIG is None:
         _CONFIG = load_config()
     return _CONFIG.get("sources", {}).get("linkedin", {}).get("max_pages", 2)
+
+
+def _get_max_total():
+    """Read max_total from config (default 60)."""
+    global _CONFIG
+    if _CONFIG is None:
+        _CONFIG = load_config()
+    return _CONFIG.get("sources", {}).get("linkedin", {}).get("max_total", 60)
+
+
+def _url_filters():
+    """
+    Filtri nativi di LinkedIn, presi dal config:
+      f_WT=2      solo remoto
+      f_TPR=...   pubblicati entro N (r604800 = ultima settimana, r86400 = 24h)
+      f_JT=P      part-time
+    Filtrare alla fonte è più economico che scartare a valle.
+    """
+    global _CONFIG
+    if _CONFIG is None:
+        _CONFIG = load_config()
+    filters = _CONFIG.get("sources", {}).get("linkedin", {}).get("filters", {})
+
+    parts = []
+    if filters.get("remote_only"):
+        parts.append("f_WT=2")
+    published = filters.get("published_within")
+    if published:
+        parts.append(f"f_TPR={published}")
+    if filters.get("part_time"):
+        parts.append("f_JT=P")
+    return ("&" + "&".join(parts)) if parts else ""
 
 
 def load_cookies(path=COOKIES_FILE):
@@ -165,8 +198,15 @@ def extract_job_from_page(page, url):
             // Stipendio
             const salary = g('.job-details-jobs-unified-top-card__salary-info') ||
                           g('.jobs-unified-top-card__salary-info') || '';
-            
-            return JSON.stringify({ title, company, location, desc: desc.substring(0, 3000), salary });
+
+            // Data di pubblicazione: LinkedIn la mostra come testo relativo.
+            // Se non c'è, meglio vuota che "oggi" (prima tutti i job sembravano nuovi).
+            const postedEl = document.querySelector('.job-details-jobs-unified-top-card__primary-description time') ||
+                             document.querySelector('span.posted-time-ago__text') ||
+                             document.querySelector('.job-details-jobs-unified-top-card__posted-date');
+            const posted = postedEl ? postedEl.textContent.trim() : '';
+
+            return JSON.stringify({ title, company, location, desc: desc.substring(0, 3000), salary, posted });
         }''')
         
         data = json.loads(info)
@@ -241,6 +281,7 @@ def scrape_linkedin(cookies, keywords=None, locations=None, max_pages=1,
                     f"keywords={keyword.replace(' ', '%20')}"
                     f"&location={location.replace(' ', '%20')}"
                     f"&position=1&pageNum=0&start={start}"
+                    f"{_url_filters()}"
                 )
                 
                 logger.info(f"🔎 [{keyword}] @ {location} (pagina {page_num+1}/{max_pages})")
@@ -332,6 +373,7 @@ def scrape_linkedin(cookies, keywords=None, locations=None, max_pages=1,
                     'location': loc_clean,
                     'description': data.get('desc', ''),
                     'salary': data.get('salary', ''),
+                    'posted': data.get('posted', ''),
                     'url': job_url,
                     'keyword': keyword,
                     'search_location': location,
@@ -362,19 +404,44 @@ def save_to_db(jobs):
     if not jobs:
         return 0
     db_client.initialize_db()
+    config = load_config()
     inserted = 0
+    discarded = {}
+
     for job in jobs:
         dedup_key = job.get('url') or f"{job['title']}|{job['company']}"
         system_id = hashlib.md5(dedup_key.encode()).hexdigest()
         if db_client.is_job_processed(system_id):
             continue
-        
+
+        text = (
+            f"{job['title']} {job.get('description', '')} {job.get('location', '')}"
+        ).lower()
+        is_remote = any(k in text for k in (
+            "remote", "remoto", "da remoto", "smart working", "work from home",
+        ))
+        is_part_time = any(k in text for k in (
+            "part-time", "part time", "parttime", "mezza giornata",
+            "20 ore", "20 hours", "30 ore",
+        ))
+
+        ok, reason = evaluate_job_gates({
+            "title": job["title"],
+            "description": job.get('description', ''),
+            "location": job.get('location', ''),
+        }, config)
+        if not ok:
+            key_reason = reason.split("(")[0].split(":")[0].strip()
+            discarded[key_reason] = discarded.get(key_reason, 0) + 1
+            continue
+
         source_raw = json.dumps({
             'keyword': job.get('keyword', ''),
             'salary': job.get('salary', ''),
             'search_location': job.get('search_location', ''),
+            'posted': job.get('posted', ''),
         })
-        
+
         db_client.save_job({
             'system_id': system_id,
             'source': job.get('source', 'linkedin'),
@@ -383,14 +450,21 @@ def save_to_db(jobs):
             'company': job['company'],
             'url': job.get('url', ''),
             'description': job.get('description', ''),
-            'publication_date': datetime.now(timezone.utc).strftime('%Y-%m-%d'),
+            # Data reale dell'annuncio; se LinkedIn non la espone resta vuota,
+            # non "oggi" (prima tutti i job sembravano pubblicati il giorno stesso)
+            'publication_date': job.get('posted') or '',
             'location': job.get('location', ''),
             'candidate_url': job.get('url', ''),
+            'is_remote': is_remote,
+            'is_part_time': is_part_time,
             'source_raw': source_raw,
         })
         inserted += 1
     
     logger.info(f"💾 DB: {inserted} nuovi inseriti")
+    if discarded:
+        elenco = ", ".join(f"{k}={v}" for k, v in sorted(discarded.items()))
+        logger.info(f"   ⛔ scartati dai gate: {sum(discarded.values())} ({elenco})")
     return inserted
 
 
@@ -400,7 +474,8 @@ def main():
     parser.add_argument('--locations', type=str, default='Brescia,Italy',
                         help='Comma-separated locations')
     parser.add_argument('--max-jobs', type=int, default=8, help='Max jobs to extract per keyword/location')
-    parser.add_argument('--max-total', type=int, default=30, help='Global max jobs to collect across all searches')
+    parser.add_argument('--max-total', type=int, default=None,
+                        help='Global max jobs to collect (default: sources.linkedin.max_total)')
     parser.add_argument('--dry-run', action='store_true', help='Print without saving')
     parser.add_argument('--cookies', type=str, default=COOKIES_FILE)
     args = parser.parse_args()
@@ -420,7 +495,8 @@ def main():
     jobs = scrape_linkedin(
         cookies=cookies, keywords=keywords, locations=locations,
         max_pages=_get_max_pages(),
-        max_jobs=args.max_jobs, max_total=args.max_total, dry_run=args.dry_run
+        max_jobs=args.max_jobs, max_total=args.max_total or _get_max_total(),
+        dry_run=args.dry_run
     )
     
     if not args.dry_run and jobs:

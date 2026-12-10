@@ -20,6 +20,7 @@ except ImportError:
 
 sys.path.insert(0, os.path.dirname(__file__))
 from config_loader import load_config
+from gates import evaluate_job_gates
 import db_client
 
 logger = logging.getLogger("Himalayas")
@@ -146,6 +147,7 @@ def run():
     # Save to DB
     db_client.initialize_db()
     inserted = 0
+    discarded = {}   # motivo → numero di annunci scartati dai gate
 
     for j in all_jobs:
         guid = j.get("guid", j.get("applicationLink", ""))
@@ -161,7 +163,7 @@ def run():
         categories = j.get("categories", [])
         seniority = j.get("seniority", [])
 
-        is_part_time = _detect_part_time(employment_type, description)
+        is_part_time = _detect_part_time(employment_type, title + " " + description)
         is_remote = _detect_remote(location_restrictions, description)
 
         min_sal, max_sal, currency = _extract_salary(j)
@@ -177,6 +179,11 @@ def run():
         # Location: join restrictions or "Remote"
         location = ", ".join(location_restrictions) if location_restrictions else "Remote"
 
+        # I fusi ammessi sono il dato più utile all'LLM per la fascia 05:00-14:00 CET
+        timezones = j.get("timezoneRestrictions") or []
+        if timezones:
+            description = f"{description}\n\nTimezones allowed (UTC offsets): {timezones}"
+
         # Map employmentType to job_type (standardize)
         job_type = employment_type  # "Full Time", "Part Time", "Contract", etc.
 
@@ -186,8 +193,24 @@ def run():
             "categories": categories,
             "seniority": seniority,
             "locationRestrictions": location_restrictions,
+            "timezones": timezones,
             "companySlug": j.get("companySlug", ""),
         })
+
+        # ── Gate deterministici: descrizione minima, scadenza, residenza, fuso ──
+        ok, reason = evaluate_job_gates({
+            "title": title,
+            "description": description,
+            "location": location,
+            "location_restrictions": location_restrictions,
+            "timezone_restrictions": timezones,
+            "expiry_epoch": j.get("expiryDate"),
+        }, config)
+        if not ok:
+            key = reason.split("(")[0].split(":")[0].strip()
+            discarded[key] = discarded.get(key, 0) + 1
+            logger.debug(f"   ⛔ {title[:45]}: {reason}")
+            continue
 
         db_client.save_job({
             "system_id": system_id,
@@ -214,6 +237,9 @@ def run():
         inserted += 1
 
     logger.info(f"   💾 DB: {inserted} nuovi inseriti")
+    if discarded:
+        elenco = ", ".join(f"{k}={v}" for k, v in sorted(discarded.items()))
+        logger.info(f"   ⛔ scartati dai gate: {sum(discarded.values())} ({elenco})")
 
 
 if __name__ == "__main__":

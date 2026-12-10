@@ -27,6 +27,7 @@ except ImportError:
 
 sys.path.insert(0, os.path.dirname(__file__))
 from config_loader import load_config
+from gates import evaluate_job_gates
 import db_client
 
 logger = logging.getLogger("RemoteOK")
@@ -68,9 +69,36 @@ def fetch_jobs(tag: str) -> list[dict]:
         return []
 
 
+def _clean_html(html_text: str) -> str:
+    """Strip HTML tags and normalize whitespace."""
+    import re
+    text = re.sub(r"<[^>]+>", " ", html_text or "")
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _detect_part_time(text: str) -> bool:
+    """RemoteOK non espone un campo part-time: va dedotto dal testo."""
+    keywords = [
+        "part-time", "part time", "parttime", "mezza giornata",
+        "20 hours", "25 hours", "30 hours", "4-hour", "half day",
+    ]
+    lowered = (text or "").lower()
+    return any(kw in lowered for kw in keywords)
+
+
+def _salary(value):
+    """RemoteOK restituisce 0 quando lo stipendio non è indicato."""
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
+
+
 def run():
     """Main entry point: fetch all tags and save new jobs to DB."""
     logger.info("🌍 RemoteOK Scraper (API)")
+    config = load_config()
     tags = _default_tags()
     logger.info(f"   Tag da cercare: {', '.join(tags)}")
 
@@ -102,11 +130,17 @@ def run():
     # Save to DB
     db_client.initialize_db()
     inserted = 0
+    discarded = {}
+
     for j in unique:
         job_id = str(j.get("id", ""))
         system_id = hashlib.md5(f"remoteok_{job_id}".encode()).hexdigest()
         if db_client.is_job_processed(system_id):
             continue
+
+        title = j.get("position", "") or ""
+        description = _clean_html(j.get("description", ""))[:5000]
+        is_part_time = _detect_part_time(f"{title} {description}")
 
         source_raw = json.dumps({
             "tag": j.get("_remoteok_tag", ""),
@@ -116,23 +150,43 @@ def run():
             "epoch": j.get("epoch"),
         })
 
+        # ── Gate deterministici (RemoteOK non ha campi geo: tutto nel testo) ──
+        ok, reason = evaluate_job_gates({
+            "title": title,
+            "description": description,
+            "location": j.get("location", "Remote"),
+        }, config)
+        if not ok:
+            key = reason.split("(")[0].split(":")[0].strip()
+            discarded[key] = discarded.get(key, 0) + 1
+            logger.debug(f"   ⛔ {title[:45]}: {reason}")
+            continue
+
         db_client.save_job({
             "system_id": system_id,
             "source": "remoteok",
             "source_id": job_id,
-            "title": j.get("position", ""),
+            "title": title,
             "company": j.get("company", ""),
             "url": j.get("url", j.get("apply_url", "")),
-            "description": j.get("description", "")[:5000],
+            "description": description,
             "publication_date": j.get("date", datetime.now(timezone.utc).strftime("%Y-%m-%d")),
             "location": j.get("location", "Remote"),
             "candidate_url": j.get("apply_url", ""),
             "source_raw": source_raw,
             "remote_type": "remote",
+            "salary_min": _salary(j.get("salary_min")),
+            "salary_max": _salary(j.get("salary_max")),
+            "currency": "USD",
+            "is_remote": True,
+            "is_part_time": is_part_time,
         })
         inserted += 1
 
     logger.info(f"   💾 DB: {inserted} nuovi inseriti")
+    if discarded:
+        elenco = ", ".join(f"{k}={v}" for k, v in sorted(discarded.items()))
+        logger.info(f"   ⛔ scartati dai gate: {sum(discarded.values())} ({elenco})")
 
 
 if __name__ == "__main__":
