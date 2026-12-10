@@ -33,7 +33,6 @@ INGESTION (9 fonti)  ──>  FILTRO EURISTICO  ──>  AI EVALUATION  ──> 
 ## Prerequisiti
 
 - Python 3.10+
-- [Playwright](https://playwright.dev/python/) (solo per LinkedIn)
 - Un account [Groq](https://console.groq.com) (gratuito, 6000 TPM)
 - Un account Gmail per l'invio email
 
@@ -52,7 +51,6 @@ source venv/bin/activate  # Windows: venv\Scripts\activate
 
 # 3. Installa dipendenze
 pip install -r requirements.txt
-playwright install chromium
 
 # 4. Configura (vedi sotto)
 cp .env.example .env   # non esiste? crealo da zero
@@ -62,21 +60,28 @@ cp .env.example .env   # non esiste? crealo da zero
 
 ## 🔧 Configurazione
 
-### 1. `.env` — Segreti e API key
+### 1. Segreti — due file, in ordine di precedenza
 
-**Questo file NON va in git.** Contiene credenziali sensibili.
+**Nessuno dei due va in git.**
+
+1. **Ambiente condiviso (`~/.hermes/.env`)** — le credenziali che servono a più progetti.
+   Oggi ci stanno Gmail/SMTP e il token Apify.
+2. **`.env` del progetto** — solo ciò che è specifico di Job Hub (provider AI, Google).
+
+L'ordine è: variabili già esportate nell'ambiente → `.env` del progetto → `~/.hermes/.env`.
+Il segreto specifico batte quello generico, e l'export a mano batte entrambi.
+Il caricamento lo fa `config_loader.load_shared_env()`: **`load_dotenv()` da solo non basta**,
+vede un file solo e la pipeline perderebbe le credenziali SMTP senza dire niente.
 
 ```bash
-# AI Provider — raccomandato: Groq (gratuito, veloce)
+# ~/.hermes/.env — comune a tutti i progetti
+EMAIL_ADDRESS=your.email@gmail.com
+EMAIL_PASSWORD=app_password_gmail_16_caratteri
+
+# .env del progetto — specifico di Job Hub
 GROQ_API_KEY=gsk_tua_chiave_qui
-
-# Invia notifiche email
-EMAIL_ADDRESS=tua.email@gmail.com
-EMAIL_PASSWORD=password_app_gmail
-
-# Altri provider (opzionali)
-# GOOGLE_API_KEY=AIza...
 # DEEPSEEK_API_KEY=sk-...
+# GOOGLE_API_KEY=AIza...
 ```
 
 > **💡 Per Groq**: registrati su https://console.groq.com, API gratuita con 6000 token/minuto (abbastanza per ~6-7 valutazioni/minuto). Consigliato come provider predefinito perché veloce, stabile e con tier gratuito generoso.
@@ -119,15 +124,41 @@ sources:
       - ...
 ```
 
-### 3. 🔐 LinkedIn (solo autenticato)
+### 3. 🔐 LinkedIn (Apify oppure endpoint guest)
 
-LinkedIN richiede cookie di autenticazione:
+Non servono più né cookie né browser. Due livelli, in `sources.linkedin.mode`:
 
-1. Installa [Cookie-Editor](https://cookie-editor.com/) (estensione Chrome/Edge)
-2. Vai su linkedin.com (loggato)
-3. Apri Cookie-Editor → **Export** (formato JSON)
-4. Salva come `secrets/linkedin_cookies.json` (cartella `secrets/`, esclusa da git)
-5. Rinnova ogni ~anno (o quando LinkedIn ti fa sloggiare)
+1. **Apify** (primario) — metti `APIFY_TOKEN` in `.env`, preso da
+   [console.apify.com](https://console.apify.com). Usa l'actor
+   `bebity/linkedin-jobs-scraper`, con un tetto di spesa per run
+   (`maxTotalChargeUsd`, default 0.15 $).
+2. **Endpoint guest** (fallback automatico) — si attiva da solo se `APIFY_TOKEN` manca o se
+   Apify risponde 401/402/403. Usa gli endpoint pubblici che LinkedIn serve ai visitatori
+   non autenticati: nessun account, nessun cookie. Si ferma al primo `429` e ha un tetto di
+   `guest_max_jobs` annunci per run.
+
+Le ricerche stanno in `sources.linkedin.search_urls`: URL come li vedi nel browser, con
+`f_WT=2` (solo remoto) e `f_TPR=r86400` (ultime 24h). Per le ricerche USA/Worldwide va
+aggiunto `f_JT=P` (solo part-time), altrimenti si consumano crediti su full-time che il
+tetto orario scarterebbe comunque.
+
+**Costo**: pay-per-event, $1,00 / 1.000 annunci. Con 8 URL × 25 = 200 annunci si spendono
+~$0,20 per run; i $5 regalati ogni mese coprono ~25 run.
+
+#### MCP server Apify (opzionale — per l'agente, non per la pipeline)
+
+Espone l'actor come tool dell'agente (input schema auto-scoperto). Usa **lo stesso token**:
+
+1. Crea un token su [console.apify.com/settings/integrations](https://console.apify.com/settings/integrations).
+2. Salvalo in `~/.hermes/.env` come `MCP_APIFY_API_KEY=...` — la pipeline legge anche questa
+   chiave, quindi un solo token basta per entrambi. (In alternativa `APIFY_TOKEN` in questo
+   `.env`: ha la precedenza.)
+3. `hermes mcp add apify --url "https://mcp.apify.com/?tools=actors%2Cdocs%2Cbebity%2Flinkedin-jobs-scraper" --auth header`
+4. `hermes mcp test apify`
+
+Senza token il server resta `disabled`: Apify risponde `401` e il device-OAuth
+(`hermes mcp login apify --flow device`) autentica solo l'MCP, non le chiamate REST della
+pipeline.
 
 ### 4. AI Provider
 
