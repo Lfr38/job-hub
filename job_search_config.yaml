@@ -199,10 +199,21 @@ sources:
     category: software-dev
     api_url: "https://remotive.com/api/remote-jobs"
   arbeitnow:
-    enabled: true
+    # DISATTIVATA in Fase 7 — misurato sull'archivio (8.163 righe), non a naso:
+    #   · 6.920 righe = 84,8% del DB, di cui 6.081 on-site (87,9%), quasi tutte in Germania
+    #   · dei 58 ai_pass che produceva, col filtro attuale ne sopravvivono 17:
+    #     TUTTI full-time, NESSUNO part-time, tutti tedeschi
+    #   · col tetto orario della Fase 4 (classe C => max 45, soglia 65) nessuno di quei 17
+    #     può tornare ai_pass: sono 17 chiamate Groq per zero risultati
+    # Il piano diceva "0,7% degli ai_pass utili": era sbagliato (è il 70,7% degli ai_pass
+    # storici, ma prodotti dal prompt vecchio, che non aveva tetto orario). Riattivarla
+    # ha senso solo se si allarga il target oltre part-time / 05:00-14:00 CET.
+    enabled: false
     api_url: "https://www.arbeitnow.com/api/job-board-api"
   custom_scraper:
-    enabled: false  # Rate-limited, riabilitare quando l'IP si libera
+    # Disattivata in Fase 7: rate-limited su it.trabajo.org, e i suoi annunci sono
+    # per definizione locali/on-site. Rientra solo se serve volume su Brescia.
+    enabled: false
     # Scrapes it.trabajo.org (free, no API key needed)
     rate_limit_delay: 3  # seconds between requests
   linkedin:
@@ -211,6 +222,11 @@ sources:
     # refactor v2 — 30 si esauriva nelle prime 4-5 iterazioni su 28 (14 keyword x 2 sedi):
     # le keyword in coda (python developer, prompt engineer, ai developer) non giravano mai
     max_total: 60
+    max_jobs: 8            # annunci estratti per keyword/location
+    # Misurato in Fase 7: 14 keyword x 2 sedi = 28 iterazioni, ~40s ciascuna (2 pagine)
+    # => ~19 minuti. Con 300s LinkedIn veniva uccisa a metà e, non salvando nulla prima
+    # della fine, 17 minuti di scraping producevano 0 righe in DB.
+    timeout_seconds: 1200
     # Filtri nativi LinkedIn (applicati nell'URL di ricerca)
     filters:
       remote_only: false        # f_WT=2  solo annunci remoti
@@ -266,17 +282,6 @@ sources:
       - prompt engineer
       - AI engineer
     method: firecrawl  # Usa Firecrawl /scrape per bypassare DataDome
-  adecco:
-    enabled: false  # Richiede Firecrawl (SPA con caricamento JS)
-    location: Brescia
-    search_queries:
-      - python
-      - cybersecurity
-      - informatica
-      - sicurezza
-      - help desk
-      - sistemista
-    method: firecrawl
   randstad:
     enabled: true  # Firecrawl
     # description = metadati della lista (titolo/contratto/sede), non il testo dell'annuncio
