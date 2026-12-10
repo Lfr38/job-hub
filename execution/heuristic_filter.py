@@ -91,22 +91,16 @@ def calculate_heuristic_score(
         if phrase_clean and phrase_clean in text_to_search:
             return -1, "filtered_reject", {"reason": f"vincolo residenza/lingua: {phrase}"}
 
-    # ── 4. Match locale (Brescia) — PRIMA dei gate, così il bypass è raggiungibile ──
-    local_config = search.get("local", {})
-    local_match = False
-    if local_config.get("enabled", False):
-        haystack = f"{title_lower} {desc_lower} {location.lower()}"
-        is_local_role = any(role.lower() in haystack for role in local_config.get("roles", []))
-        is_local_area = any(kw.lower() in haystack for kw in local_config.get("keywords", []))
-        local_match = is_local_role and is_local_area
-
-    # ── 5. Gate part-time / remote (un match locale li bypassa per definizione) ──
+    # ── 4. Gate part-time / remote ──
+    # v3 "Solo Estero": nessuna eccezione locale. La compensazione per Brescia
+    # (local/local_override) è stata rimossa: il mercato locale non offre i ruoli
+    # cercati, e il bypass rendeva raggiungibili solo portierato/vigilanza.
     pt_config = search.get("part_time", {})
     pt_required = pt_config.get("required", False)
     pt_kw = pt_config.get("keywords", [])
     found_pt = any(kw.lower() in text_to_search for kw in pt_kw) or is_part_time
 
-    if pt_required and not found_pt and not local_match:
+    if pt_required and not found_pt:
         return -1, "filtered_reject", {"reason": "not part-time"}
 
     remote_config = search.get("remote", {})
@@ -114,7 +108,7 @@ def calculate_heuristic_score(
     remote_kw = remote_config.get("keywords", [])
     found_remote = any(kw.lower() in text_to_search for kw in remote_kw) or is_remote
 
-    if remote_required and not found_remote and not local_match:
+    if remote_required and not found_remote:
         return -1, "filtered_reject", {"reason": "not remote"}
 
     # ── 6. Punteggio positivo ──
@@ -136,11 +130,6 @@ def calculate_heuristic_score(
             score += scoring.get("keyword_match", 10)
     details["keyword_matches"] = keyword_matches
 
-    # Local bonus
-    if local_match:
-        score += scoring.get("local_bonus", 15)
-        details["local_match"] = True
-
     # Bonuses
     if found_remote:
         score += scoring.get("remote_bonus", 20)
@@ -151,11 +140,7 @@ def calculate_heuristic_score(
 
     # ── 7. Status ──
     threshold = scoring.get("heuristic_pass_threshold", 25)
-    if local_match:
-        # Un match locale è una categoria a sé (portierato/vigilanza a Brescia):
-        # non deve essere ucciso dalla soglia pensata per i ruoli IT.
-        status = "filtered_pass"
-    elif score <= 0:
+    if score <= 0:
         status = "filtered_reject"
     elif score >= threshold:
         status = "filtered_pass"
@@ -195,7 +180,6 @@ def run_filters() -> None:
     logger.info(f"Found {len(jobs)} jobs to filter.")
     rejected_count = 0
     approved_count = 0
-    local_count = 0
 
     for job in jobs:
         score, status, details = calculate_heuristic_score(
@@ -210,8 +194,6 @@ def run_filters() -> None:
         # sotto soglia è comunque uno scarto.
         if status == "filtered_pass":
             approved_count += 1
-            if details.get("local_match"):
-                local_count += 1
         else:
             rejected_count += 1
 
@@ -219,8 +201,7 @@ def run_filters() -> None:
 
     logger.info(
         f"Filtering complete. Processed: {len(jobs)}. "
-        f"Passed: {approved_count}. Rejected: {rejected_count}. "
-        f"Local matches: {local_count}."
+        f"Passed: {approved_count}. Rejected: {rejected_count}."
     )
 
 

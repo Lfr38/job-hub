@@ -164,29 +164,9 @@ search:
       - da remoto
       - smart working
 
-  # Ricerca locale (Brescia e dintorni)
-  local:
-    enabled: true
-    location: Brescia
-    radius_km: 30
-    roles:
-      - guardia notturna
-      - portierato
-      - portiere
-      - vigilanza
-      - sorveglianza
-      - custode
-      - receptionist notturno
-      - addetto alla sicurezza
-      - operatore di vigilanza
-    keywords:
-      - brescia
-      - bresciano
-      - garda
-      - valsabbia
-      - in zona
-      - provincia di brescia
-      - brescia area
+  # v3 "Solo Estero": la ricerca locale (Brescia) è stata rimossa. Il blocco
+  # `local` non esiste più e `heuristic_filter.py` non ha più il bypass:
+  # un portierato a Brescia oggi viene valutato come qualsiasi altro annuncio.
 
 scoring:
   # Punteggi per il filtro euristico
@@ -194,7 +174,7 @@ scoring:
   keyword_match: 10        # Punti per ogni keyword trovata
   remote_bonus: 20         # Bonus se menziona remote
   part_time_bonus: 25      # Bonus se menziona part-time
-  local_bonus: 15          # Bonus per annunci in zona Brescia
+  local_bonus: 0           # v3 "Solo Estero": era 15 per gli annunci in zona Brescia
   # Soglia del FILTRO EURISTICO: sotto questa, l'annuncio non arriva all'AI.
   # (era `ai_pass_threshold`: nome fuorviante, e il ramo che la leggeva era codice morto)
   heuristic_pass_threshold: 25
@@ -227,36 +207,48 @@ sources:
     # Scrapes it.trabajo.org (free, no API key needed)
     rate_limit_delay: 3  # seconds between requests
   linkedin:
+    # v3: niente Playwright, niente cookie. Apify (primario) + endpoint guest (fallback).
+    # Se APIFY_TOKEN manca o Apify risponde 402/403, si passa da soli al livello guest.
     enabled: true
-    max_pages: 2          # Pages per keyword (max ~60 jobs per page)
-    # refactor v2 — 30 si esauriva nelle prime 4-5 iterazioni su 28 (14 keyword x 2 sedi):
-    # le keyword in coda (python developer, prompt engineer, ai developer) non giravano mai
-    max_total: 60
-    max_jobs: 8            # annunci estratti per keyword/location
-    # Misurato in Fase 7: 14 keyword x 2 sedi = 28 iterazioni, ~40s ciascuna (2 pagine)
-    # => ~19 minuti. Con 300s LinkedIn veniva uccisa a metà e, non salvando nulla prima
-    # della fine, 17 minuti di scraping producevano 0 righe in DB.
-    timeout_seconds: 1200
-    # Filtri nativi LinkedIn (applicati nell'URL di ricerca)
+    mode: auto               # auto | apify | guest
+    maxRowsPerUrl: 25
+    maxTotalChargeUsd: 0.15  # tetto di spesa per singola run Apify
+    guest_max_jobs: 20       # tetto del fallback guest (con stop immediato su 429)
+    # Ricerche: SOLO remoto (f_WT=2) e ultime 24h (f_TPR=r86400).
+    # EU/EMEA per i ruoli IT, USA/Worldwide SOLO part-time (f_JT=P): un full-time
+    # US-only lo scarterebbe comunque il tetto orario, e sprecerebbe crediti.
+    search_urls:
+      - label: "cybersecurity @ EU"
+        url: "https://www.linkedin.com/jobs/search/?keywords=cybersecurity&location=European%20Union&f_WT=2&f_TPR=r86400"
+      - label: "python developer @ EU"
+        url: "https://www.linkedin.com/jobs/search/?keywords=python%20developer&location=European%20Union&f_WT=2&f_TPR=r86400"
+      - label: "IT support @ EU"
+        url: "https://www.linkedin.com/jobs/search/?keywords=IT%20support&location=European%20Union&f_WT=2&f_TPR=r86400"
+      - label: "help desk @ EU"
+        url: "https://www.linkedin.com/jobs/search/?keywords=help%20desk&location=European%20Union&f_WT=2&f_TPR=r86400"
+      - label: "AI engineer @ EMEA"
+        url: "https://www.linkedin.com/jobs/search/?keywords=AI%20engineer&location=EMEA&f_WT=2&f_TPR=r86400"
+      - label: "SOC analyst @ EMEA"
+        url: "https://www.linkedin.com/jobs/search/?keywords=SOC%20analyst&location=EMEA&f_WT=2&f_TPR=r86400"
+      - label: "cybersecurity part-time @ Worldwide"
+        url: "https://www.linkedin.com/jobs/search/?keywords=cybersecurity&location=Worldwide&f_WT=2&f_TPR=r86400&f_JT=P"
+      - label: "IT support part-time @ US"
+        url: "https://www.linkedin.com/jobs/search/?keywords=IT%20support&location=United%20States&f_WT=2&f_TPR=r86400&f_JT=P"
+    # Usati solo se `search_urls` viene svuotato: si costruiscono gli URL da qui.
     filters:
-      remote_only: false        # f_WT=2  solo annunci remoti
-      published_within: r604800 # f_TPR  r86400 = 24h, r604800 = ultima settimana
-      part_time: false          # f_JT=P  solo part-time
+      remote_only: true         # f_WT=2  solo annunci remoti
+      published_within: r86400  # f_TPR  24h (era r604800)
+      part_time: false          # f_JT=P
     keywords:
       - cybersecurity
-      - sicurezza informatica
-      - soc analyst
-      - junior security
-      - IT security
-      - guardia giurata
-      - penetration testing
-      - vigilanza
-      - portierato
-      - llm engineer
-      - ai developer
-      - prompt engineer
-      - machine learning
       - python developer
+      - IT support
+      - help desk
+      - AI engineer
+      - SOC analyst
+    locations:
+      - European Union
+      - EMEA
   remoteok:
     enabled: true
     # Attribution required: link back to RemoteOK (https://remoteok.com)
@@ -306,7 +298,9 @@ sources:
       - AI engineer
     method: firecrawl  # Usa Firecrawl /scrape per bypassare DataDome
   randstad:
-    enabled: true  # Firecrawl
+    # v3 "Solo Estero": spenta. Erano gli unici annunci a Brescia, e i ruoli locali
+    # non sono più un target. Risparmia anche crediti Firecrawl.
+    enabled: false
     # description = metadati della lista (titolo/contratto/sede), non il testo dell'annuncio
     min_description_chars: 0
     location: Brescia
@@ -314,7 +308,8 @@ sources:
       - "https://www.randstad.it/offerte-lavoro/re-lombardia/ci-brescia/"
     method: firecrawl
   manpower:
-    enabled: true  # Firecrawl
+    # v3 "Solo Estero": spenta, come randstad.
+    enabled: false
     # description = metadati della lista (titolo/contratto/sede), non il testo dell'annuncio
     min_description_chars: 0
     location: Brescia

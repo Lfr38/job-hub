@@ -5,7 +5,8 @@ google-auth-httplib2>=0.1.0
 google-auth-oauthlib>=1.0.0
 flask>=3.0.0
 pyyaml>=6.0
-playwright>=1.40.0
 openai>=1.30.0
 pytest>=8.0
 requests>=2.31
+# v3: playwright rimosso — lo scraper LinkedIn è passato ad Apify + endpoint guest
+# (nessun browser headless, nessun cookie)

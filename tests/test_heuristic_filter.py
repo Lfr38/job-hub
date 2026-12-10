@@ -263,11 +263,13 @@ class TestRefactorV2Filtri:
             f"titolo + descrizione. reason={details.get('reason')}"
         )
 
-    def test_local_override_brescia_raggiungibile(self, monkeypatch):
-        """Con remote obbligatorio, un portierato a Brescia deve poter passare."""
+    def test_portierato_brescia_non_ha_piu_scorciatoie(self, monkeypatch):
+        """v3 "Solo Estero": il bypass locale per Brescia è stato rimosso."""
         monkeypatch.setattr(hf, "get_config", lambda: _config(
             search={
                 "remote": {"required": True, "keywords": ["remote"]},
+                # la chiave `local` non esiste più: se restasse nel config va ignorata,
+                # non deve riportare in vita la compensazione
                 "local": {
                     "enabled": True,
                     "roles": ["portierato"],
@@ -275,15 +277,16 @@ class TestRefactorV2Filtri:
                 },
             },
         ))
-        score, status, details = calculate_heuristic_score(
+        score, status, _ = calculate_heuristic_score(
             title="Portierato notturno",
             description="Portierato condominiale a Brescia, turno notturno.",
             location="Brescia",
         )
-        assert score > 0, (
-            "il controllo local deve avvenire prima dei return di remote_required, "
-            f"altrimenti la compensazione è codice morto. reason={details.get('reason')}"
+        assert status == "filtered_reject", (
+            "un ruolo on-site a Brescia non è più un'eccezione: senza 'remote' deve "
+            f"essere scartato. score={score}, status={status}"
         )
+        assert score == -1
 
     def test_blacklist_stage_blocca(self, monkeypatch):
         """32 degli 82 ai_pass attuali sono stage/Werkstudent tedeschi."""

@@ -18,7 +18,6 @@ L'exit code è 1 se qualche fase ha fallito, così il cron non resta silenzioso.
 import argparse
 import logging
 import os
-import subprocess
 import sys
 import time
 
@@ -36,6 +35,7 @@ from heuristic_filter import run_filters
 from ingest_arbeitnow import run as ingest_arbeitnow
 from ingest_himalayas import run as ingest_himalayas
 from ingest_jobicy import run as ingest_jobicy
+from ingest_linkedin import run as ingest_linkedin
 from ingest_manpower import run as ingest_manpower
 from ingest_randstad import run as ingest_randstad
 from ingest_remoteok import run as ingest_remoteok
@@ -60,6 +60,7 @@ INGESTORS = {
     "himalayas":      ("API Himalayas", ingest_himalayas),
     "jobicy":         ("API Jobicy (geo=europe)", ingest_jobicy),
     "workingnomads":  ("API Working Nomads", ingest_workingnomads),
+    "linkedin":       ("LinkedIn (Apify/guest)", ingest_linkedin),
     "arbeitnow":      ("API Arbeitnow", ingest_arbeitnow),
     "wellfound":      ("Firecrawl Wellfound", ingest_wellfound),
     "randstad":       ("Firecrawl Randstad", ingest_randstad),
@@ -67,31 +68,9 @@ INGESTORS = {
     "custom_scraper": ("Scraper custom", scraper_custom),
 }
 
-# LinkedIn gira in un processo separato: Playwright con browser headless è la parte
-# più fragile della pipeline, e un crash del browser non deve portarsi dietro
-# l'orchestratore (né lasciare il DB a metà).
-LINKEDIN_SCRIPT = os.path.join(ROOT, "execution", "ingest_linkedin.py")
-
-
-def _run_linkedin(cfg):
-    """Esegue lo scraper LinkedIn come sottoprocesso, con timeout dal config."""
-    timeout = int(cfg.get("timeout_seconds", 300))
-    cmd = [sys.executable, LINKEDIN_SCRIPT, "--max-jobs", str(cfg.get("max_jobs", 8))]
-    if cfg.get("max_total"):
-        cmd += ["--max-total", str(cfg["max_total"])]
-
-    try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        logger.warning(f"   LinkedIn: timeout {timeout}s, proseguo senza")
-        return False
-
-    if result.returncode != 0:
-        detail = (result.stderr or result.stdout or "").strip().splitlines()
-        last = detail[-1][:200] if detail else "nessun output"
-        logger.warning(f"   LinkedIn: exit {result.returncode} — {last}")
-        return False
-    return True
+# LinkedIn non è più un caso speciale: da v3 usa Apify o gli endpoint guest, quindi
+# gira in-process come le altre fonti (la sottoprocesso-era serviva a isolare i crash
+# di Playwright, che non esistono più).
 
 
 def run_ingestion(config):
@@ -115,17 +94,6 @@ def run_ingestion(config):
         except Exception as e:                      # noqa: BLE001 — una fonte non ferma le altre
             failures.append(name)
             logger.error(f"!!! {name} fallito ({time.time() - started:.1f}s): {e}")
-
-    linkedin_cfg = sources.get("linkedin") or {}
-    if linkedin_cfg.get("enabled"):
-        logger.info(">>> linkedin: Playwright (cookie)")
-        started = time.time()
-        if _run_linkedin(linkedin_cfg):
-            logger.info(f"<<< linkedin in {time.time() - started:.1f}s")
-        else:
-            failures.append("linkedin")
-    else:
-        logger.info(">>> linkedin: disattivato")
 
     return failures
 
