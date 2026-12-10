@@ -60,21 +60,28 @@ cp .env.example .env   # non esiste? crealo da zero
 
 ## 🔧 Configurazione
 
-### 1. `.env` — Segreti e API key
+### 1. Segreti — due file, in ordine di precedenza
 
-**Questo file NON va in git.** Contiene credenziali sensibili.
+**Nessuno dei due va in git.**
+
+1. **Ambiente condiviso (`~/.hermes/.env`)** — le credenziali che servono a più progetti.
+   Oggi ci stanno Gmail/SMTP e il token Apify.
+2. **`.env` del progetto** — solo ciò che è specifico di Job Hub (provider AI, Google).
+
+L'ordine è: variabili già esportate nell'ambiente → `.env` del progetto → `~/.hermes/.env`.
+Il segreto specifico batte quello generico, e l'export a mano batte entrambi.
+Il caricamento lo fa `config_loader.load_shared_env()`: **`load_dotenv()` da solo non basta**,
+vede un file solo e la pipeline perderebbe le credenziali SMTP senza dire niente.
 
 ```bash
-# AI Provider — raccomandato: Groq (gratuito, veloce)
+# ~/.hermes/.env — comune a tutti i progetti
+EMAIL_ADDRESS=hermnexus@gmail.com
+EMAIL_PASSWORD=app_password_gmail_16_caratteri
+
+# .env del progetto — specifico di Job Hub
 GROQ_API_KEY=gsk_tua_chiave_qui
-
-# Invia notifiche email
-EMAIL_ADDRESS=tua.email@gmail.com
-EMAIL_PASSWORD=password_app_gmail
-
-# Altri provider (opzionali)
-# GOOGLE_API_KEY=AIza...
 # DEEPSEEK_API_KEY=sk-...
+# GOOGLE_API_KEY=AIza...
 ```
 
 > **💡 Per Groq**: registrati su https://console.groq.com, API gratuita con 6000 token/minuto (abbastanza per ~6-7 valutazioni/minuto). Consigliato come provider predefinito perché veloce, stabile e con tier gratuito generoso.

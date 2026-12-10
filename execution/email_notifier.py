@@ -8,8 +8,9 @@ un invio riuscito passa a `notified`. La vecchia finestra `LOOKBACK_HOURS = 8`
 perdeva per sempre gli annunci valutati in ritardo (i 25 filtered_pass del 10/07
 non sarebbero mai stati emailati).
 
-La password SMTP arriva da `.env`; mittente, destinatario e URL della dashboard
-da `job_search_config.yaml` (`notifications.*`).
+La password SMTP arriva dal `.env` condiviso di Hermes (`~/.hermes/.env`), letta da
+`config_loader.load_shared_env()`: la stessa credenziale serve agli altri progetti.
+Mittente, destinatario e URL della dashboard da `job_search_config.yaml` (`notifications.*`).
 """
 import json
 import logging
@@ -20,12 +21,10 @@ import ssl
 import sys
 from datetime import datetime
 
-from dotenv import load_dotenv
-
 sys.path.insert(0, os.path.dirname(__file__))
-from config_loader import get_config
+from config_loader import get_config, load_shared_env
 
-load_dotenv()
+load_shared_env()
 
 logger = logging.getLogger(__name__)
 
