@@ -92,8 +92,39 @@ VOID_TAGS = {
 # ── Configurazione ──────────────────────────────────────────────────────────────
 
 def load_apify_token() -> str:
-    """Token Apify dall'ambiente (`.env` caricato all'import)."""
-    return (os.environ.get("APIFY_TOKEN") or "").strip()
+    """
+    Token Apify, cercato in ordine:
+      1. `APIFY_TOKEN` nell'ambiente
+      2. `MCP_APIFY_API_KEY` nell'ambiente — è la chiave che Hermes salva in `.env`
+         quando si configura l'MCP server `apify` con `--auth header`, così **un solo
+         token serve sia all'agente sia alla pipeline**
+      3. i file `.env` noti (progetto, poi `~/.hermes/.env`)
+
+    Ritorna stringa vuota se non c'è: il chiamante passa al livello guest.
+    """
+    for name in ("APIFY_TOKEN", "MCP_APIFY_API_KEY"):
+        value = (os.environ.get(name) or "").strip()
+        if value:
+            return value
+
+    project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for env_path in (os.path.join(project_root, ".env"), os.path.expanduser("~/.hermes/.env")):
+        if not os.path.exists(env_path):
+            continue
+        try:
+            with open(env_path) as handle:
+                for line in handle:
+                    stripped = line.strip()
+                    if stripped.startswith("#") or "=" not in stripped:
+                        continue
+                    name, value = stripped.split("=", 1)
+                    if name.strip() in ("APIFY_TOKEN", "MCP_APIFY_API_KEY", "APIFY_API_TOKEN"):
+                        value = value.strip().strip('"').strip("'")
+                        if value:
+                            return value
+        except OSError as e:
+            logger.warning(f"Impossibile leggere {env_path}: {e}")
+    return ""
 
 
 def linkedin_config(config: Optional[dict] = None) -> dict:
@@ -253,32 +284,47 @@ def _match_text(block: str, pattern: str) -> str:
 # ── Livello 1: Apify ──────────────────────────────────────────────────────────
 
 def parse_apify_item(item: dict) -> dict:
-    """Normalizza un elemento del dataset Apify nei campi del DB. Pura, testabile offline."""
-    url = str(_first(item, "link", "url", "jobUrl", "applyUrl", default="") or "")
+    """
+    Normalizza un elemento del dataset Apify nei campi del DB. Pura, testabile offline.
+
+    I nomi principali sono quelli documentati dall'actor (42 campi): `jobUrl`, `id`,
+    `title`, `companyName`, `location`, `workType`, `contractType`, `salary`,
+    `salaryMin/Max/Currency`, `publishedAt`, `description` (testo semplice) e
+    `descriptionHtml`. Restano accettati i sinonimi delle versioni precedenti.
+
+    `description` in testo semplice è preferito all'HTML: costa meno token e il prompt
+    dell'AI non ha bisogno del markup.
+    """
+    url = str(_first(item, "jobUrl", "link", "url", "applyUrl", default="") or "")
     job_id = str(_first(item, "id", "jobId", default="") or "")
     if not job_id and url:
         job_id = url.rstrip("/").split("-")[-1].split("?")[0]
 
     title = str(_first(item, "title", "jobTitle", default="") or "").strip()
     company = str(_first(item, "companyName", "company", "companyLinkedinName", default="") or "").strip()
-    description = clean_html(_first(item, "descriptionHtml", "descriptionText", "description", default=""))
+    description = clean_html(_first(item, "description", "descriptionText", "descriptionHtml", default=""))
 
     types_raw = _first(item, "contractType", "employmentType", "jobType", default="")
     types_text = ", ".join(types_raw) if isinstance(types_raw, list) else str(types_raw or "")
 
-    salary = item.get("salary") or item.get("salaryInfo") or {}
-    if isinstance(salary, dict):
-        salary_min = _first(salary, "min", "minAmount", "salaryFrom")
-        salary_max = _first(salary, "max", "maxAmount", "salaryTo")
-        currency = _first(salary, "currency", "currencyCode")
-    else:
-        salary_min = salary_max = currency = None
-    salary_min = salary_min if salary_min is not None else _first(item, "salaryMin")
-    salary_max = salary_max if salary_max is not None else _first(item, "salaryMax")
-    currency = currency if currency is not None else _first(item, "salaryCurrency")
+    # workType ("Remote"/"Hybrid"/"On-site") viene dai risultati base, non da enrichCompany
+    work_type = str(_first(item, "workType", default="") or "").strip()
+    is_remote = (work_type.lower() == "remote") if work_type else True
 
-    location = str(_first(item, "location", "jobLocation", default="") or "").strip()
-    published = _first(item, "postedAt", "publishedAt", "postedAtTimestamp", "publishedAtTimestamp")
+    salary_raw = item.get("salary")
+    salary = salary_raw if isinstance(salary_raw, dict) else {}
+    salary_min = _first(item, "salaryMin") if _first(item, "salaryMin") is not None else _first(salary, "min", "minAmount")
+    salary_max = _first(item, "salaryMax") if _first(item, "salaryMax") is not None else _first(salary, "max", "maxAmount")
+    currency = _first(item, "salaryCurrency", "currency") or _first(salary, "currency", "currencyCode")
+
+    location_parsed = item.get("locationParsed") or {}
+    location = str(
+        _first(item, "location", default="")
+        or (location_parsed.get("formatted") if isinstance(location_parsed, dict) else "")
+        or ""
+    ).strip()
+
+    published = _first(item, "publishedAt", "postedAt", "postedAtTimestamp", "publishedAtTimestamp")
 
     return {
         "system_id": hashlib.md5(f"linkedin_{job_id or url}".encode()).hexdigest(),
@@ -293,39 +339,60 @@ def parse_apify_item(item: dict) -> dict:
         "salary_max": salary_max,
         "currency": currency,
         "location": location or "Remote",
-        "remote_type": "remote",
+        "remote_type": work_type.lower() or "remote",
         "job_type": types_text,
-        "is_remote": True,
+        "is_remote": is_remote,
         "is_part_time": _is_part_time(types_text, title, description),
-        "candidate_url": url,
+        "candidate_url": str(_first(item, "applyUrl", default="") or url),
         "source_raw": json.dumps({
             "provider": "apify",
             "id": job_id,
+            "workType": work_type,
             "contractType": types_text,
-            "posted": str(published),
-            "location": location,
+            "experienceLevel": _first(item, "experienceLevel", default=""),
+            "sector": _first(item, "sector", default=""),
+            "publishedAt": str(published),
+            "jobState": _first(item, "jobState", default=""),
+            "salary": _first(item, "salary", default=""),
         }),
     }
 
 
 def _apify_items(cfg: dict, token: str) -> tuple:
-    """Chiama l'actor Apify. Ritorna (items, motivo): motivo vuoto se è andata bene."""
+    """
+    Chiama l'actor Apify. Ritorna (items, motivo): motivo vuoto se è andata bene.
+
+    Input: solo le chiavi dello schema documentato dell'actor
+    (`titles`, `locations`, `rows`, `companyName`, `companyId`, `companyUrls`, `publishedAt`,
+    `easyApply`, `under10Applicants`, `workTypes`, `contractTypes`, `experienceLevels`,
+    `industry`, `startUrls`, `maxRowsPerUrl`, `companyProfile`, `enrichCompany`).
+    Qui si usano `startUrls` — con gli URL espliciti l'actor onora ogni filtro della URL
+    (`f_WT=2`, `f_TPR`, `f_JT`) e **ignora** i filtri strutturati.
+
+    `maxTotalChargeUsd` NON è un campo di input: è un parametro di *run*, quindi viaggia
+    nei query param. Metterlo nel body lo faceva rifiutare dalla validazione dello schema.
+
+    Costo: pay-per-event, da $1,00 / 1.000 annunci (≈ $0,001 per annuncio).
+    """
     payload = {
         "startUrls": [{"url": entry["url"]} for entry in search_urls(cfg)],
-        "maxRowsPerUrl": int(cfg.get("maxRowsPerUrl", cfg.get("max_rows_per_url", DEFAULT_MAX_ROWS))),
+        "maxRowsPerUrl": int(cfg.get("maxRowsPerUrl", DEFAULT_MAX_ROWS)),
+        "companyProfile": bool(cfg.get("companyProfile", True)),
         "enrichCompany": bool(cfg.get("enrichCompany", False)),
     }
-    charge = cfg.get("maxTotalChargeUsd", cfg.get("max_total_charge_usd", DEFAULT_MAX_CHARGE_USD))
+
+    params = {"token": token, "timeout": int(cfg.get("apify_timeout_seconds", 300))}
+    charge = cfg.get("maxTotalChargeUsd", DEFAULT_MAX_CHARGE_USD)
     if charge:
-        payload["maxTotalChargeUsd"] = float(charge)
+        params["maxTotalChargeUsd"] = float(charge)
 
     try:
         response = requests.post(
             APIFY_RUN_URL,
-            params={"token": token},
+            params=params,
             json=payload,
             headers={"Content-Type": "application/json"},
-            timeout=180,
+            timeout=int(cfg.get("apify_timeout_seconds", 300)) + 30,
         )
     except requests.RequestException as e:
         return [], f"Apify irraggiungibile: {e}"
@@ -500,6 +567,19 @@ def _guest_items(cfg: dict) -> tuple:
 
 # ── Orchestrazione del modulo ─────────────────────────────────────────────────
 
+def _is_closed(fields: dict) -> bool:
+    """
+    `jobState` arriva solo con `enrichCompany: true` (LISTED / CLOSED).
+    Se c'è e dice CLOSED, l'annuncio non è più candidabile: scartarlo qui costa zero,
+    valutarlo con l'AI costa una chiamata.
+    """
+    try:
+        raw = json.loads(fields.get("source_raw") or "{}")
+    except (TypeError, ValueError):
+        return False
+    return str(raw.get("jobState") or "").strip().upper() == "CLOSED"
+
+
 def run(apify_token: Optional[str] = None) -> dict:
     """
     Entry point. `apify_token` esplicito serve ai test; di default legge APIFY_TOKEN.
@@ -558,6 +638,9 @@ def run(apify_token: Optional[str] = None) -> dict:
     discarded = {}
     for fields in normalized:
         if not fields.get("title"):
+            continue
+        if _is_closed(fields):
+            discarded["annuncio chiuso"] = discarded.get("annuncio chiuso", 0) + 1
             continue
         if db_client.is_job_processed(fields["system_id"]):
             continue

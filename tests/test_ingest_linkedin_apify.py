@@ -251,3 +251,99 @@ def test_parse_guest_detail_estrae_la_descrizione():
 def test_parse_guest_search_regge_html_vuoto():
     assert li.parse_guest_search("") == []
     assert li.parse_guest_search("<html>niente</html>") == []
+
+
+# ── 5. Contratti verso l'actor, presi dalla documentazione ufficiale ─────────────
+# Schema di input documentato (apify.com/bebity/linkedin-jobs-scraper).
+ACTOR_INPUT_SCHEMA = {
+    "titles", "locations", "rows", "companyName", "companyId", "companyUrls",
+    "publishedAt", "easyApply", "under10Applicants", "workTypes", "contractTypes",
+    "experienceLevels", "industry", "startUrls", "maxRowsPerUrl",
+    "companyProfile", "enrichCompany",
+}
+
+# Item con i nomi di campo documentati dell'output (42 campi, qui i più utili).
+DOCUMENTED_ITEM = {
+    "id": "4459772101",
+    "title": "Junior IT Support",
+    "companyName": "Example GmbH",
+    "location": "Berlin, Germany",
+    "workType": "Remote",
+    "contractType": "Part-time",
+    "experienceLevel": "Entry level",
+    "sector": "Software Development",
+    "salary": "€30,000 - €45,000 per year",
+    "salaryMin": 30000,
+    "salaryMax": 45000,
+    "salaryCurrency": "EUR",
+    "salaryPeriod": "year",
+    "postedTime": "3 days ago",
+    "publishedAt": "2026-12-05T09:30:00.000Z",
+    "jobUrl": "https://www.linkedin.com/jobs/view/4459772101",
+    "applyUrl": "https://example.com/apply",
+    "description": "Supporto IT per utenti interni. " * 20,
+    "descriptionHtml": "<p>Supporto IT per utenti interni.</p>",
+    "jobState": "LISTED",
+}
+
+
+def test_payload_apify_rispetta_lo_schema_documentato(cattura, monkeypatch):
+    """
+    Il body della chiamata può contenere SOLO chiavi dell'input schema dell'actor:
+    una chiave in più fa rifiutare la run dalla validazione.
+    `maxTotalChargeUsd` è un parametro di run e deve viaggiare nei query param.
+    """
+    catturato = {}
+
+    def finto_post(url, **kwargs):
+        catturato["params"] = kwargs.get("params") or {}
+        catturato["json"] = kwargs.get("json") or {}
+        return _Resp(200, json_data=[DOCUMENTED_ITEM])
+
+    monkeypatch.setattr(li.requests, "post", finto_post)
+    monkeypatch.setattr(li.requests, "get", lambda url, **k: _Resp(429))
+
+    li.run(apify_token="tok-123")
+
+    extra = set(catturato["json"]) - ACTOR_INPUT_SCHEMA
+    assert not extra, f"chiavi non previste dallo schema dell'actor: {sorted(extra)}"
+    assert "maxTotalChargeUsd" not in catturato["json"], (
+        "maxTotalChargeUsd non è un input dell'actor: va nei query param della run"
+    )
+    assert "maxTotalChargeUsd" in catturato["params"]
+    assert catturato["params"]["token"] == "tok-123"
+    assert catturato["json"]["startUrls"], "le ricerche devono essere passate come startUrls"
+
+
+def test_parse_apify_item_con_i_nomi_documentati():
+    fields = li.parse_apify_item(DOCUMENTED_ITEM)
+
+    assert fields["url"] == DOCUMENTED_ITEM["jobUrl"]
+    assert fields["candidate_url"] == DOCUMENTED_ITEM["applyUrl"]
+    assert fields["publication_date"] == "2026-12-05"
+    assert fields["salary_min"] == 30000 and fields["currency"] == "EUR"
+    assert fields["is_remote"] is True
+    assert fields["is_part_time"] is True
+    # `description` (testo semplice) è preferito all'HTML: meno token per l'AI
+    assert "<p>" not in fields["description"]
+    assert "Supporto IT per utenti interni" in fields["description"]
+
+
+def test_worktype_non_remoto_imposta_is_remote_false():
+    fields = li.parse_apify_item({**DOCUMENTED_ITEM, "workType": "On-site"})
+
+    assert fields["is_remote"] is False
+    assert fields["remote_type"] == "on-site"
+
+
+def test_annuncio_chiuso_viene_scartato(cattura, monkeypatch):
+    """`jobState: CLOSED` (con enrichCompany) = non più candidabile: zero chiamate AI."""
+    monkeypatch.setattr(li.requests, "post", lambda url, **k: _Resp(
+        200, json_data=[{**DOCUMENTED_ITEM, "jobState": "CLOSED"}]
+    ))
+    monkeypatch.setattr(li.requests, "get", lambda url, **k: _Resp(429))
+
+    esito = li.run(apify_token="tok-123")
+
+    assert cattura == [], "un annuncio chiuso non deve essere salvato"
+    assert esito["discarded"].get("annuncio chiuso") == 1

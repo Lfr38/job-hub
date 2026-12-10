@@ -211,8 +211,14 @@ sources:
     # Se APIFY_TOKEN manca o Apify risponde 402/403, si passa da soli al livello guest.
     enabled: true
     mode: auto               # auto | apify | guest
-    maxRowsPerUrl: 25
-    maxTotalChargeUsd: 0.15  # tetto di spesa per singola run Apify
+    maxRowsPerUrl: 25        # per URL; 0 = tutti (sconsigliato: nessun tetto di spesa)
+    # Tetto di spesa della run (parametro di run, non input dell'actor).
+    # Costo misurato dai docs: $1,00 / 1.000 annunci => 8 URL × 25 = 200 annunci ≈ $0,20.
+    # Apify regala $5/mese: ~5.000 annunci, cioè ~25 run come questa.
+    maxTotalChargeUsd: 0.25
+    apify_timeout_seconds: 300
+    companyProfile: true     # incluso nel prezzo base: headcount, settore, sito, HQ
+    enrichCompany: false     # add-on a pagamento: aggiunge jobState/poster/timestamp esatti
     guest_max_jobs: 20       # tetto del fallback guest (con stop immediato su 429)
     # Ricerche: SOLO remoto (f_WT=2) e ultime 24h (f_TPR=r86400).
     # EU/EMEA per i ruoli IT, USA/Worldwide SOLO part-time (f_JT=P): un full-time
