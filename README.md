@@ -33,7 +33,6 @@ INGESTION (9 fonti)  ──>  FILTRO EURISTICO  ──>  AI EVALUATION  ──> 
 ## Prerequisiti
 
 - Python 3.10+
-- [Playwright](https://playwright.dev/python/) (solo per LinkedIn)
 - Un account [Groq](https://console.groq.com) (gratuito, 6000 TPM)
 - Un account Gmail per l'invio email
 
@@ -52,7 +51,6 @@ source venv/bin/activate  # Windows: venv\Scripts\activate
 
 # 3. Installa dipendenze
 pip install -r requirements.txt
-playwright install chromium
 
 # 4. Configura (vedi sotto)
 cp .env.example .env   # non esiste? crealo da zero
@@ -119,15 +117,23 @@ sources:
       - ...
 ```
 
-### 3. 🔐 LinkedIn (solo autenticato)
+### 3. 🔐 LinkedIn (Apify oppure endpoint guest)
 
-LinkedIN richiede cookie di autenticazione:
+Non servono più né cookie né browser. Due livelli, in `sources.linkedin.mode`:
 
-1. Installa [Cookie-Editor](https://cookie-editor.com/) (estensione Chrome/Edge)
-2. Vai su linkedin.com (loggato)
-3. Apri Cookie-Editor → **Export** (formato JSON)
-4. Salva come `secrets/linkedin_cookies.json` (cartella `secrets/`, esclusa da git)
-5. Rinnova ogni ~anno (o quando LinkedIn ti fa sloggiare)
+1. **Apify** (primario) — metti `APIFY_TOKEN` in `.env`, preso da
+   [console.apify.com](https://console.apify.com). Usa l'actor
+   `bebity/linkedin-jobs-scraper`, con un tetto di spesa per run
+   (`maxTotalChargeUsd`, default 0.15 $).
+2. **Endpoint guest** (fallback automatico) — si attiva da solo se `APIFY_TOKEN` manca o se
+   Apify risponde 401/402/403. Usa gli endpoint pubblici che LinkedIn serve ai visitatori
+   non autenticati: nessun account, nessun cookie. Si ferma al primo `429` e ha un tetto di
+   `guest_max_jobs` annunci per run.
+
+Le ricerche stanno in `sources.linkedin.search_urls`: URL come li vedi nel browser, con
+`f_WT=2` (solo remoto) e `f_TPR=r86400` (ultime 24h). Per le ricerche USA/Worldwide va
+aggiunto `f_JT=P` (solo part-time), altrimenti si consumano crediti su full-time che il
+tetto orario scarterebbe comunque.
 
 ### 4. AI Provider
 
