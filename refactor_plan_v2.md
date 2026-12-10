@@ -463,6 +463,22 @@ Sul DB archiviato, senza toccare quello nuovo:
 
 Il risultato del dry-run va scritto nel messaggio di commit della Fase 2.1.
 
+#### Risultato misurato (2026-12-10, fine Fase 2)
+
+Script: `scripts/dry_run_calibration.py` (read-only sull'archivio).
+
+| Misura | Valore |
+|---|---|
+| `filtered_reject` storici recuperati | **573 / 4.344 (13,2%)** — non 722: la soglia 25 si mangia la differenza, i due fix interagiscono e vanno letti insieme |
+| Job verso l'AI | 1.158 (storico: 107) → **63,8/settimana** |
+| Senza `arbeitnow`/`scraper_custom` | 497 → **27,4/settimana**, prima dei gate di Fase 3 |
+| Per fonte (senza arbeitnow) | linkedin 11,0 · remoteok 7,6 · himalayas 4,2 · wwr 3,1 · remotive 1,2 · randstad/manpower 0,2 |
+| `ai_pass` storici che il nuovo filtro scarta | **47 / 82** (35 restano): la maggioranza sono stage/Werkstudent tedeschi, cioè esattamente il rumore da togliere |
+
+**Decisione:** `heuristic_pass_threshold: 25` **confermata**. Il volume residuo (27,4/sett) è sopra i 5-15 attesi, ma la riduzione deve venire dai **gate deterministici della Fase 3** (residenza, fusi, scadenze, descrizioni vuote) e dalla disattivazione di `arbeitnow` — non da una soglia alzata a naso. Da rivalutare dopo la Fase 3 con lo stesso script, esteso ai gate.
+
+Nota di merito: 2 dei 47 scartati sono job remoti potenzialmente validi (`Data Engineer`, `Forward Deployed Engineer`) caduti per punteggio sotto soglia, non per una regola esplicita. Accettato: sono 2 su 82, e l'obiettivo è 5-15 job/settimana puliti.
+
 ### 13.2 Run manuale
 
 - `python run_pipeline.py` a DB vuoto: tutte le fonti abilitate girano, il riepilogo per fonte

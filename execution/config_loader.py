@@ -40,12 +40,18 @@ def _default_config() -> Dict[str, Any]:
         "search": {
             "part_time": {"required": True, "keywords": ["part-time", "part time"]},
             "remote": {"required": True, "keywords": ["remote", "work from home", "anywhere"]},
+            "negative_keywords": ["senior", "lead", "manager"],
+            "experience_blocklist": ["5+ years"],
+            "residency_blocklist": [],
+            "min_description_chars": 200,
         },
         "scoring": {
             "title_match": 30,
             "keyword_match": 10,
             "remote_bonus": 20,
             "part_time_bonus": 25,
-            "ai_pass_threshold": 40,
+            "local_bonus": 15,
+            "heuristic_pass_threshold": 25,
+            "llm_pass_threshold": 65,
         },
     }

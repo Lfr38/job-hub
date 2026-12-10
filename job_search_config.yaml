@@ -60,7 +60,9 @@ search:
     - docker
     - kubernetes
 
-  # Keyword da escludere (match su titolo + descrizione)
+  # Ruoli da escludere — SOLO sul titolo dell'annuncio.
+  # Cercarli anche nella descrizione scartava annunci validi ("report to the manager",
+  # "senior team", "leading edge"): 722 su 4.344 reject nel DB archivio.
   negative_keywords:
     - senior
     - lead
@@ -69,10 +71,50 @@ search:
     - manager
     - director
     - head of
+    # Stage / apprendistato / gig: 32 degli 82 ai_pass archiviati erano stage tedeschi
+    - werkstudent
+    - working student
+    - minijob
+    - ausbildung
+    - praktikum
+    - stage
+    - tirocinio
+    - intern
+    - internship
+    - unpaid
+    - volunteer
+    - gig
+    - commission only
+    - crowdsourc
+
+  # Esperienza richiesta — titolo + descrizione: a differenza dei ruoli, "5+ years"
+  # vive nel corpo dell'annuncio, non nel titolo.
+  experience_blocklist:
     - 5+ years
-    - 10+ years
     - 7+ years
     - 8+ years
+    - 10+ years
+
+  # Vincoli di residenza/lingua nel testo libero — titolo + descrizione.
+  # I campi strutturati (locationRestrictions, timezoneRestrictions) sono gestiti
+  # dai gate degli ingestor (execution/gates.py), non da questa lista.
+  residency_blocklist:
+    - must reside in the us
+    - us work authorization
+    - authorized to work in the us
+    - us citizens only
+    - only candidates based in the us
+    - w-2 only
+    - uk right to work
+    - fluent in german
+    - deutschkenntnisse
+    - c1 german
+    - french required
+    - dutch required
+
+  # Sotto questa soglia l'annuncio non è valutabile (né dall'euristico né dall'AI):
+  # va scartato all'ingest. 189 righe del DB archivio avevano descrizione vuota.
+  min_description_chars: 200
 
   # Filtri part-time
   part_time:
@@ -136,7 +178,11 @@ scoring:
   remote_bonus: 20         # Bonus se menziona remote
   part_time_bonus: 25      # Bonus se menziona part-time
   local_bonus: 15          # Bonus per annunci in zona Brescia
-  ai_pass_threshold: 25    # Soglia per passare all'AI (più bassa = più candidati all'AI)
+  # Soglia del FILTRO EURISTICO: sotto questa, l'annuncio non arriva all'AI.
+  # (era `ai_pass_threshold`: nome fuorviante, e il ramo che la leggeva era codice morto)
+  heuristic_pass_threshold: 25
+  # Soglia della VALUTAZIONE AI: sopra questa il job diventa ai_pass (era 60 hardcoded)
+  llm_pass_threshold: 65
 
 sources:
   remotive:
