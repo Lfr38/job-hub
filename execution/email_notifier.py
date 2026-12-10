@@ -1,29 +1,80 @@
 #!/usr/bin/env python3
-"""Send email notification with top AI-passed jobs via SMTP."""
+"""
+Invia via SMTP gli annunci AI-passati che non sono mai stati notificati.
 
-import os
-import sys
-import sqlite3
-import smtplib
-import ssl
+Regola (refactor v2): la notifica non è legata a una finestra temporale ma allo
+stato. Un annuncio `ai_pass` con `notified_at IS NULL` viene mandato, e solo dopo
+un invio riuscito passa a `notified`. La vecchia finestra `LOOKBACK_HOURS = 8`
+perdeva per sempre gli annunci valutati in ritardo (i 25 filtered_pass del 10/07
+non sarebbero mai stati emailati).
+
+La password SMTP arriva da `.env`; mittente, destinatario e URL della dashboard
+da `job_search_config.yaml` (`notifications.*`).
+"""
 import json
-from email.mime.text import MIMEText
-from email.mime.multipart import MIMEMultipart
-from datetime import datetime, timedelta
+import logging
+import os
+import smtplib
+import sqlite3
+import ssl
+import sys
+from datetime import datetime
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__)))
-from config_loader import load_config
-from notify_new_jobs import get_new_passed_jobs, MIN_SCORE, LOOKBACK_HOURS
+from dotenv import load_dotenv
+
+sys.path.insert(0, os.path.dirname(__file__))
+from config_loader import get_config
+
+load_dotenv()
+
+logger = logging.getLogger(__name__)
 
 DB_PATH = os.path.join(os.path.dirname(__file__), '..', '.tmp', 'jobs.db')
 
-# Email config
 SMTP_SERVER = "smtp.gmail.com"
 SMTP_PORT = 465
-EMAIL_FROM = "hermnexus@gmail.com"
-EMAIL_TO = "simone.ronchi01@outlook.com"
+
+_notifications = (get_config().get("notifications") or {})
+EMAIL_FROM = _notifications.get("email_from", "hermnexus@gmail.com")
+EMAIL_TO = _notifications.get("email_to", "simone.ronchi01@outlook.com")
+DASHBOARD_URL = _notifications.get("dashboard_url", "http://localhost:8080")
+
+# Segreto: solo da ambiente, letto a runtime (non congelato in un default)
 EMAIL_PASSWORD = os.getenv("EMAIL_PASSWORD")
-DASHBOARD_URL = "http://192.168.2.102:8080"
+
+
+def get_new_passed_jobs():
+    """Annunci `ai_pass` mai notificati, senza finestra temporale."""
+    if not os.path.exists(DB_PATH):
+        return []
+
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    rows = conn.execute('''
+        SELECT system_id, title, company, location, url, llm_score, llm_evaluation,
+               description, source, ingested_at
+        FROM jobs
+        WHERE status = 'ai_pass' AND notified_at IS NULL
+        ORDER BY llm_score DESC
+    ''').fetchall()
+    conn.close()
+    return rows
+
+
+def mark_notified(system_ids):
+    """Porta i job a `notified` solo dopo un invio riuscito."""
+    if not system_ids:
+        return
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        now = datetime.now().isoformat()
+        conn.executemany(
+            "UPDATE jobs SET status = 'notified', notified_at = ? WHERE system_id = ?",
+            [(now, sid) for sid in system_ids],
+        )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def build_email_body(jobs):
@@ -69,7 +120,7 @@ def build_email_body(jobs):
     """
 
     if jobs:
-        html += '<h3 style="color:#e6edf3;margin:0 0 12px">🏆 Top 5 — Nuovi AI Pass</h3>'
+        html += f'<h3 style="color:#e6edf3;margin:0 0 12px">🏆 Top {min(5, len(jobs))} — Nuovi AI Pass</h3>'
         for j in jobs[:5]:
             score = j["llm_score"]
             color = "#3fb950" if score >= 70 else "#d29922"
@@ -77,20 +128,25 @@ def build_email_body(jobs):
             if j["llm_evaluation"]:
                 try:
                     ev = json.loads(j["llm_evaluation"])
-                except:
+                except (json.JSONDecodeError, TypeError):
                     pass
             summary = (ev.get("summary") or "")[:120]
+            fit_reason = (ev.get("fit_reason") or "")[:160]
+            url = j["url"] or "#"
 
             html += f"""
             <div style="background:#0d1117;border:1px solid #30363d;border-radius:8px;padding:12px;margin-bottom:8px">
               <div style="display:flex;justify-content:space-between;align-items:center">
                 <div>
-                  <div style="font-weight:600;font-size:14px">{j['title'][:70]}</div>
+                  <div style="font-weight:600;font-size:14px">
+                    <a href="{url}" style="color:#e6edf3;text-decoration:none">{j['title'][:70]}</a>
+                  </div>
                   <div style="color:#8b949e;font-size:12px">{j['company'][:40]} · {j['location'] or 'N/A'}</div>
                 </div>
                 <div style="font-size:18px;font-weight:700;color:{color}">{score}</div>
               </div>
               {f'<div style="color:#8b949e;font-size:12px;margin-top:4px">{summary}</div>' if summary else ''}
+              {f'<div style="color:#58a6ff;font-size:11px;margin-top:4px">{fit_reason}</div>' if fit_reason else ''}
             </div>
             """
 
@@ -102,7 +158,7 @@ def build_email_body(jobs):
     </div>
 
     <p style="color:#8b949e;font-size:11px;margin-top:20px;text-align:center">
-      Job Hub · hermnexus@gmail.com · <a href="{DASHBOARD_URL}" style="color:#58a6ff">Dashboard</a>
+      Job Hub · {EMAIL_FROM} · <a href="{DASHBOARD_URL}" style="color:#58a6ff">Dashboard</a>
     </p>
     </div></body></html>
     """
@@ -110,39 +166,56 @@ def build_email_body(jobs):
 
 
 def send_email(subject, html_body):
-    """Send HTML email via SMTP."""
+    """Invia l'email. Ritorna True solo se l'invio è riuscito davvero."""
+    password = EMAIL_PASSWORD          # letta a runtime, così un test la può sostituire
+    if not password:
+        logger.error("EMAIL_PASSWORD assente: nessuna email inviata (controlla .env)")
+        return False
+
+    from email.mime.multipart import MIMEMultipart
+    from email.mime.text import MIMEText
+
     msg = MIMEMultipart("alternative")
     msg["Subject"] = subject
     msg["From"] = f"Job Hub <{EMAIL_FROM}>"
     msg["To"] = EMAIL_TO
-
-    part = MIMEText(html_body, "html")
-    msg.attach(part)
+    msg.attach(MIMEText(html_body, "html"))
 
     context = ssl.create_default_context()
-    with smtplib.SMTP_SSL(SMTP_SERVER, SMTP_PORT, context=context, timeout=15) as server:
-        server.login(EMAIL_FROM, EMAIL_PASSWORD)
-        server.sendmail(EMAIL_FROM, [EMAIL_TO], msg.as_string())
+    try:
+        with smtplib.SMTP_SSL(SMTP_SERVER, SMTP_PORT, context=context, timeout=15) as server:
+            server.login(EMAIL_FROM, password)
+            server.sendmail(EMAIL_FROM, [EMAIL_TO], msg.as_string())
+    except (smtplib.SMTPException, OSError) as e:
+        # Un problema di rete non deve mai interrompere la pipeline
+        logger.error(f"Invio email fallito: {e}")
+        return False
 
-    print(f"✅ Email inviata: {subject}")
+    logger.info(f"✅ Email inviata: {subject}")
+    return True
 
 
 def main():
     jobs = get_new_passed_jobs()
 
-    now = datetime.now()
-    date_str = now.strftime("%d/%m/%Y")
-    time_str = now.strftime("%H:%M")
-
     if not jobs:
-        # Empty report — still send a brief one if wanted, or stay silent
-        print("Nessun nuovo AI Pass. Nessuna email inviata.")
+        logger.info("Nessun nuovo AI Pass da notificare.")
         return
 
-    subject = f"Lavori trovati {date_str} {time_str}"
-    body = build_email_body(jobs)
-    send_email(subject, body)
+    now = datetime.now()
+    subject = f"Lavori trovati {now.strftime('%d/%m/%Y')} {now.strftime('%H:%M')}"
+
+    if not send_email(subject, build_email_body(jobs)):
+        logger.error(
+            "Notifica non inviata: gli annunci restano ai_pass e verranno riproposti "
+            "al prossimo giro."
+        )
+        return
+
+    mark_notified([j["system_id"] for j in jobs])
+    logger.info(f"Notificati {len(jobs)} annunci (stato → notified).")
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
     main()
